@@ -29,6 +29,13 @@ class AiService {
   String? _cachedKey;
   List<String> _discoveredModels = [];
 
+  /// Pre-discovers active Gemini models in the background during app startup.
+  Future<void> warmUp(String apiKey) async {
+    final key = apiKey.trim();
+    if (key.isEmpty) return;
+    await _resolveChatModels(key);
+  }
+
   Future<AiActionResult> askStream({
     required String prompt,
     required String apiKey,

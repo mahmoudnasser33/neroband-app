@@ -6,7 +6,7 @@ import '../widgets/neroband_logo.dart';
 import '../widgets/neural_orb.dart';
 import 'home_shell.dart';
 
-/// Fast, interactive welcome splash screen that smoothly transitions into HomeShell.
+/// Silky-smooth 60fps welcome splash screen that quickly flows into HomeShell.
 class SplashScreen extends StatefulWidget {
   final AppController controller;
 
@@ -29,15 +29,21 @@ class _SplashScreenState extends State<SplashScreen>
     super.initState();
     _introCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 900),
+      duration: const Duration(milliseconds: 1400),
     )..forward();
 
-    _fadeAnim = CurvedAnimation(parent: _introCtrl, curve: Curves.easeOut);
-    _scaleAnim = Tween<double>(begin: 0.78, end: 1.0).animate(
-      CurvedAnimation(parent: _introCtrl, curve: Curves.easeOutBack),
+    _fadeAnim = CurvedAnimation(
+      parent: _introCtrl,
+      curve: const Interval(0.0, 0.55, curve: Curves.easeOutCubic),
+    );
+    _scaleAnim = Tween<double>(begin: 0.86, end: 1.0).animate(
+      CurvedAnimation(
+        parent: _introCtrl,
+        curve: const Interval(0.0, 0.65, curve: Curves.easeOutCubic),
+      ),
     );
 
-    _timer = Timer(const Duration(milliseconds: 1850), _goHome);
+    _timer = Timer(const Duration(milliseconds: 1450), _goHome);
   }
 
   void _goHome() {
@@ -46,10 +52,21 @@ class _SplashScreenState extends State<SplashScreen>
     _timer?.cancel();
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
-        transitionDuration: const Duration(milliseconds: 420),
+        transitionDuration: const Duration(milliseconds: 460),
         pageBuilder: (_, _, _) => HomeShell(controller: widget.controller),
-        transitionsBuilder: (_, animation, _, child) =>
-            FadeTransition(opacity: animation, child: child),
+        transitionsBuilder: (_, animation, _, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+              child: child,
+            ),
+          );
+        },
       ),
     );
   }
@@ -79,14 +96,8 @@ class _SplashScreenState extends State<SplashScreen>
               center: const Alignment(0, -0.18),
               radius: 1.15,
               colors: isDark
-                  ? [
-                      const Color(0xFF102347),
-                      c.scaffoldBg,
-                    ]
-                  : [
-                      const Color(0xFFE0ECFF),
-                      c.scaffoldBg,
-                    ],
+                  ? [const Color(0xFF102347), c.scaffoldBg]
+                  : [const Color(0xFFE0ECFF), c.scaffoldBg],
             ),
           ),
           child: SafeArea(
@@ -100,10 +111,10 @@ class _SplashScreenState extends State<SplashScreen>
                     const Spacer(flex: 3),
                     NeuralOrb(
                       state: NeroVoiceState.speaking,
-                      size: 165,
+                      size: 162,
                       onTap: _goHome,
                     ),
-                    const SizedBox(height: 28),
+                    const SizedBox(height: 26),
                     const NeroBandLogo(),
                     const SizedBox(height: 10),
                     Text(
@@ -117,13 +128,17 @@ class _SplashScreenState extends State<SplashScreen>
                     ),
                     const Spacer(flex: 3),
                     SizedBox(
-                      width: 110,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: LinearProgressIndicator(
-                          minHeight: 3.5,
-                          backgroundColor: c.cardBorder,
-                          valueColor: AlwaysStoppedAnimation<Color>(c.cyan),
+                      width: 116,
+                      child: AnimatedBuilder(
+                        animation: _introCtrl,
+                        builder: (_, _) => ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: LinearProgressIndicator(
+                            value: _introCtrl.value,
+                            minHeight: 3.5,
+                            backgroundColor: c.cardBorder,
+                            valueColor: AlwaysStoppedAnimation<Color>(c.cyan),
+                          ),
                         ),
                       ),
                     ),

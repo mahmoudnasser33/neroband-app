@@ -48,7 +48,7 @@ class AppController extends ChangeNotifier {
   WatchConnectionState _connectionState = WatchConnectionState.simulator;
   NeroVoiceState _voiceState = NeroVoiceState.idle;
   String _liveTranscript = '';
-  double _soundLevel = 0.0;
+  final ValueNotifier<double> soundLevelNotifier = ValueNotifier<double>(0.0);
   bool _highHrSimulated = false;
 
   Timer? _simTimer;
@@ -85,7 +85,7 @@ class AppController extends ChangeNotifier {
   WatchConnectionState get connectionState => _connectionState;
   NeroVoiceState get voiceState => _voiceState;
   String get liveTranscript => _liveTranscript;
-  double get soundLevel => _soundLevel;
+  double get soundLevel => soundLevelNotifier.value;
   bool get isHighHeartRate => _metrics.heartRate >= _hrThreshold;
   AppStrings get s => AppStrings(_isArabic);
 
@@ -111,7 +111,46 @@ class AppController extends ChangeNotifier {
     _bindBleStreams();
     _startSimulatorIfNeeded();
     _startMinuteChecker();
+    // Pre-warm STT engine and Gemini model discovery in background for instant first response.
+    unawaited(_preWarmVoiceAndAi());
     notifyListeners();
+  }
+
+  Future<void> _preWarmVoiceAndAi() async {
+    if (_geminiApiKey.isNotEmpty) {
+      unawaited(ai.warmUp(_geminiApiKey));
+      unawaited(voice.warmUp(_geminiApiKey));
+    }
+    try {
+      if (await Permission.microphone.isGranted && !_sttInitialized) {
+        _sttInitialized = await _initStt();
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _initStt() {
+    return _stt.initialize(
+      onStatus: (status) {
+        if (status == 'done' || status == 'notListening') {
+          if (_voiceState == NeroVoiceState.listening) {
+            final spoken = _liveTranscript.trim();
+            _liveTranscript = '';
+            soundLevelNotifier.value = 0.0;
+            _voiceState = NeroVoiceState.idle;
+            notifyListeners();
+            if (spoken.isNotEmpty) {
+              sendPrompt(spoken);
+            }
+          }
+        }
+      },
+      onError: (_) {
+        _voiceState = NeroVoiceState.idle;
+        _liveTranscript = '';
+        soundLevelNotifier.value = 0.0;
+        notifyListeners();
+      },
+    );
   }
 
   void _bindBleStreams() {
@@ -283,6 +322,10 @@ class AppController extends ChangeNotifier {
   Future<void> setGeminiApiKey(String key) async {
     _geminiApiKey = key.trim();
     await storage.setGeminiApiKey(_geminiApiKey);
+    if (_geminiApiKey.isNotEmpty) {
+      unawaited(ai.warmUp(_geminiApiKey));
+      unawaited(voice.warmUp(_geminiApiKey));
+    }
     notifyListeners();
   }
 
@@ -406,7 +449,7 @@ class AppController extends ChangeNotifier {
     if (_voiceState == NeroVoiceState.listening) {
       await _stt.stop();
       _voiceState = NeroVoiceState.idle;
-      _soundLevel = 0.0;
+      soundLevelNotifier.value = 0.0;
       final spoken = _liveTranscript.trim();
       _liveTranscript = '';
       notifyListeners();
@@ -430,28 +473,7 @@ class AppController extends ChangeNotifier {
 
     try {
       if (!_sttInitialized) {
-        _sttInitialized = await _stt.initialize(
-          onStatus: (status) {
-            if (status == 'done' || status == 'notListening') {
-              if (_voiceState == NeroVoiceState.listening) {
-                final spoken = _liveTranscript.trim();
-                _liveTranscript = '';
-                _soundLevel = 0.0;
-                _voiceState = NeroVoiceState.idle;
-                notifyListeners();
-                if (spoken.isNotEmpty) {
-                  sendPrompt(spoken);
-                }
-              }
-            }
-          },
-          onError: (_) {
-            _voiceState = NeroVoiceState.idle;
-            _liveTranscript = '';
-            _soundLevel = 0.0;
-            notifyListeners();
-          },
-        );
+        _sttInitialized = await _initStt();
       }
     } catch (_) {
       _sttInitialized = false;
@@ -462,21 +484,28 @@ class AppController extends ChangeNotifier {
     }
 
     _liveTranscript = '';
+    soundLevelNotifier.value = 0.0;
     _voiceState = NeroVoiceState.listening;
     notifyListeners();
 
     await _stt.listen(
       localeId: _isArabic ? 'ar_EG' : 'en_US',
       listenFor: const Duration(seconds: 30),
-      pauseFor: const Duration(seconds: 2),
+      pauseFor: const Duration(milliseconds: 1400),
+      listenOptions: SpeechListenOptions(
+        partialResults: true,
+        cancelOnError: true,
+        listenMode: ListenMode.dictation,
+      ),
       onSoundLevelChange: (level) {
-        // Android speech sound levels typically range -2 .. 10 dB.
-        _soundLevel = ((level + 2.0) / 12.0).clamp(0.0, 1.0);
-        notifyListeners();
+        // Update only the orb's ValueNotifier (zero full-app rebuilds!)
+        soundLevelNotifier.value = ((level + 2.0) / 12.0).clamp(0.0, 1.0);
       },
       onResult: (result) {
-        _liveTranscript = result.recognizedWords;
-        notifyListeners();
+        if (result.recognizedWords != _liveTranscript) {
+          _liveTranscript = result.recognizedWords;
+          notifyListeners();
+        }
       },
     );
     return null;
@@ -569,6 +598,7 @@ class AppController extends ChangeNotifier {
     _simTimer?.cancel();
     _minuteTimer?.cancel();
     _stt.stop();
+    soundLevelNotifier.dispose();
     voice.dispose();
     ble.dispose();
     super.dispose();

@@ -19,6 +19,8 @@ class NeroScreen extends StatefulWidget {
 class _NeroScreenState extends State<NeroScreen> {
   final _textCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
+  int _lastMsgCount = 0;
+  int _lastMsgLen = 0;
 
   @override
   void initState() {
@@ -27,7 +29,17 @@ class _NeroScreenState extends State<NeroScreen> {
   }
 
   void _onControllerUpdate() {
-    if (widget.controller.messages.isNotEmpty) {
+    final msgs = widget.controller.messages;
+    if (msgs.isEmpty) {
+      _lastMsgCount = 0;
+      _lastMsgLen = 0;
+      return;
+    }
+    final count = msgs.length;
+    final lastLen = msgs.last.text.length;
+    if (count != _lastMsgCount || lastLen != _lastMsgLen) {
+      _lastMsgCount = count;
+      _lastMsgLen = lastLen;
       _scrollToBottom(instant: true);
     }
   }
@@ -172,11 +184,14 @@ class _NeroScreenState extends State<NeroScreen> {
               ),
             ),
             const Spacer(flex: 2),
-            NeuralOrb(
-              state: ctrl.voiceState,
-              size: 196,
-              soundLevel: ctrl.soundLevel,
-              onTap: _handleVoiceTap,
+            ValueListenableBuilder<double>(
+              valueListenable: ctrl.soundLevelNotifier,
+              builder: (_, level, _) => NeuralOrb(
+                state: ctrl.voiceState,
+                size: 196,
+                soundLevel: level,
+                onTap: _handleVoiceTap,
+              ),
             ),
             const SizedBox(height: 6),
             if (isListening && ctrl.liveTranscript.isNotEmpty)
@@ -241,11 +256,14 @@ class _NeroScreenState extends State<NeroScreen> {
               ),
               child: Row(
                 children: [
-                  NeuralOrb(
-                    state: ctrl.voiceState,
-                    size: 40,
-                    soundLevel: ctrl.soundLevel,
-                    onTap: _handleVoiceTap,
+                  ValueListenableBuilder<double>(
+                    valueListenable: ctrl.soundLevelNotifier,
+                    builder: (_, level, _) => NeuralOrb(
+                      state: ctrl.voiceState,
+                      size: 40,
+                      soundLevel: level,
+                      onTap: _handleVoiceTap,
+                    ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(

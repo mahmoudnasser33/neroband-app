@@ -15,6 +15,13 @@ class VoiceService {
   String? _cachedKey;
   List<String> _ttsModels = [];
 
+  /// Pre-discovers active Gemini TTS models in the background during startup.
+  Future<void> warmUp(String apiKey) async {
+    final key = apiKey.trim();
+    if (key.isEmpty) return;
+    await _resolveTtsModels(key);
+  }
+
   void setCompletionHandler(void Function() handler) {
     _onComplete = handler;
     _player.onPlayerComplete.listen((_) => _onComplete?.call());
@@ -148,9 +155,6 @@ class VoiceService {
     required String voiceName,
   }) async {
     final models = await _resolveTtsModels(apiKey);
-    final spokenPrompt = isArabic
-        ? 'اقرأ النص التالي بصوت طبيعي ودود وواضح باللهجة المصرية:\n$text'
-        : 'Read the following text in a natural, warm, friendly tone:\n$text';
 
     for (final modelId in models.take(2)) {
       try {
@@ -166,7 +170,7 @@ class VoiceService {
                 'contents': [
                   {
                     'parts': [
-                      {'text': spokenPrompt}
+                      {'text': text}
                     ]
                   }
                 ],
@@ -180,7 +184,7 @@ class VoiceService {
                 }
               }),
             )
-            .timeout(const Duration(seconds: 10));
+            .timeout(const Duration(seconds: 14));
 
         if (resp.statusCode != 200) continue;
         final body = jsonDecode(resp.body) as Map<String, dynamic>;

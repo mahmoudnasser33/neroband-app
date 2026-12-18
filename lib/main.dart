@@ -26,27 +26,38 @@ Future<void> main() async {
   runApp(NeroBandApp(controller: controller));
 }
 
-class NeroBandApp extends StatelessWidget {
+class NeroBandApp extends StatefulWidget {
   final AppController controller;
 
   const NeroBandApp({super.key, required this.controller});
 
   @override
+  State<NeroBandApp> createState() => _NeroBandAppState();
+}
+
+class _NeroBandAppState extends State<NeroBandApp> {
+  bool? _lastDark;
+
+  void _syncSystemBar(bool isDark) {
+    if (_lastDark == isDark) return;
+    _lastDark = isDark;
+    SystemChrome.setSystemUIOverlayStyle(
+      SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+        statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: controller,
+      animation: widget.controller,
       builder: (context, _) {
-        final isDark = controller.isDark;
-        final isArabic = controller.isArabic;
-
-        SystemChrome.setSystemUIOverlayStyle(
-          SystemUiOverlayStyle(
-            statusBarColor: Colors.transparent,
-            statusBarIconBrightness:
-                isDark ? Brightness.light : Brightness.dark,
-            statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-          ),
-        );
+        final isDark = widget.controller.isDark;
+        final isArabic = widget.controller.isArabic;
+        _syncSystemBar(isDark);
 
         return MaterialApp(
           title: 'NeroBand',
@@ -60,7 +71,7 @@ class NeroBandApp extends StatelessWidget {
               child: child ?? const SizedBox.shrink(),
             );
           },
-          home: SplashScreen(controller: controller),
+          home: SplashScreen(controller: widget.controller),
         );
       },
     );
