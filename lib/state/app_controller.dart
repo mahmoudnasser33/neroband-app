@@ -507,10 +507,10 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     await _stt.listen(
-      localeId: _isArabic ? 'ar_EG' : 'en_US',
-      listenFor: const Duration(seconds: 60),
-      pauseFor: const Duration(seconds: 4),
       listenOptions: SpeechListenOptions(
+        localeId: _isArabic ? 'ar_EG' : 'en_US',
+        listenFor: const Duration(seconds: 60),
+        pauseFor: const Duration(seconds: 4),
         partialResults: true,
         cancelOnError: false,
         listenMode: ListenMode.dictation,

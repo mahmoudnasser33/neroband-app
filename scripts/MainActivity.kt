@@ -70,8 +70,19 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    private fun normalizeArabic(input: String): String {
+        return input.trim().lowercase()
+            .replace(Regex("[\u064B-\u065F\u0670]"), "")
+            .replace('أ', 'ا')
+            .replace('إ', 'ا')
+            .replace('آ', 'ا')
+            .replace('ة', 'ه')
+            .replace('ى', 'ي')
+            .replace(Regex("\\s+"), " ")
+    }
+
     private fun openAppByName(rawQuery: String): Boolean {
-        val q = rawQuery.trim().lowercase()
+        val q = normalizeArabic(rawQuery)
         if (q.isEmpty()) return false
 
         // Common Arabic & English aliases -> package keywords
@@ -134,7 +145,7 @@ class MainActivity : FlutterActivity() {
         }
         val apps = pm.queryIntentActivities(mainIntent, 0)
         for (info in apps) {
-            val label = info.loadLabel(pm).toString().lowercase()
+            val label = normalizeArabic(info.loadLabel(pm).toString())
             val pkg = info.activityInfo.packageName.lowercase()
             if (label.contains(q) || q.contains(label) || pkg.contains(q)) {
                 val launch = pm.getLaunchIntentForPackage(info.activityInfo.packageName)
@@ -164,7 +175,7 @@ class MainActivity : FlutterActivity() {
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasContacts) return null
 
-        val queryLower = cleaned.lowercase()
+        val queryNorm = normalizeArabic(cleaned)
         val cursor = contentResolver.query(
             ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
             arrayOf(
@@ -178,11 +189,11 @@ class MainActivity : FlutterActivity() {
         cursor?.use {
             var partialMatch: String? = null
             while (it.moveToNext()) {
-                val name = (it.getString(0) ?: "").trim().lowercase()
+                val name = normalizeArabic(it.getString(0) ?: "")
                 val number = (it.getString(1) ?: "").trim()
-                if (number.isEmpty()) continue
-                if (name == queryLower) return number
-                if (partialMatch == null && (name.contains(queryLower) || queryLower.contains(name))) {
+                if (number.isEmpty() || name.isEmpty()) continue
+                if (name == queryNorm) return number
+                if (partialMatch == null && (name.contains(queryNorm) || queryNorm.contains(name))) {
                     partialMatch = number
                 }
             }
@@ -240,11 +251,19 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun openCamera(): Boolean {
-        val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            val fallback = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(fallback)
+            true
         }
-        startActivity(intent)
-        return true
     }
 
     private fun searchYouTube(query: String): Boolean {
