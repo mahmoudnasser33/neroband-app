@@ -20,12 +20,14 @@ class AiActionResult {
   });
 }
 
-/// Connects Nero to Google Gemini 2.5 Flash via fast SSE streaming
-/// with live Google Search grounding (sources), multi-turn memory,
-/// zero-thinking latency optimization, and an offline fallback.
+/// Connects Nero to Google Gemini via fast SSE streaming with live Google Search
+/// grounding, multi-turn memory, and automatic active-model discovery so new
+/// API keys never fail with 404 when Google rotates model IDs.
 class AiService {
-  static const _model = 'gemini-2.5-flash';
   static const _actionMarker = 'ADD_REMINDER:';
+
+  String? _cachedKey;
+  List<String> _discoveredModels = [];
 
   Future<AiActionResult> askStream({
     required String prompt,
@@ -48,39 +50,146 @@ class AiService {
       return offline;
     }
 
-    // Try fast streaming WITH live Google Search grounding first.
-    final withSearch = await _streamGemini(
-      prompt: prompt,
-      apiKey: key,
-      isArabic: isArabic,
-      metrics: metrics,
-      reminders: reminders,
-      history: history,
-      useSearch: true,
-      onChunk: onChunk,
-    );
-    if (withSearch.ok) return withSearch.result!;
+    final models = await _resolveChatModels(key);
+    _StreamOutcome lastOutcome = const _StreamOutcome(ok: false, statusCode: 0);
 
-    // If search tool was rejected (e.g., tier/region), retry without search tool.
-    if (withSearch.statusCode == 400 || withSearch.statusCode == 403) {
-      final plain = await _streamGemini(
+    for (final modelId in models.take(3)) {
+      // 1. Try fast streaming with Google Search grounding
+      final withSearch = await _streamGemini(
+        modelId: modelId,
         prompt: prompt,
         apiKey: key,
         isArabic: isArabic,
         metrics: metrics,
         reminders: reminders,
         history: history,
-        useSearch: false,
+        useSearch: true,
+        useThinkingConfig: true,
         onChunk: onChunk,
       );
-      if (plain.ok) return plain.result!;
-      return _errorResult(plain.statusCode, plain.errorDetail, isArabic);
+      if (withSearch.ok) return withSearch.result!;
+      lastOutcome = withSearch;
+
+      // If 404, try next discovered model immediately
+      if (withSearch.statusCode == 404) continue;
+
+      // If 400 (e.g., thinkingConfig or google_search not supported on this model),
+      // retry cleanly without optional fields
+      if (withSearch.statusCode == 400) {
+        final plain = await _streamGemini(
+          modelId: modelId,
+          prompt: prompt,
+          apiKey: key,
+          isArabic: isArabic,
+          metrics: metrics,
+          reminders: reminders,
+          history: history,
+          useSearch: false,
+          useThinkingConfig: false,
+          onChunk: onChunk,
+        );
+        if (plain.ok) return plain.result!;
+        lastOutcome = plain;
+        if (plain.statusCode == 404) continue;
+      }
+
+      // Stop retrying on auth errors or rate limits
+      if (lastOutcome.statusCode == 401 ||
+          lastOutcome.statusCode == 403 ||
+          lastOutcome.statusCode == 429) {
+        break;
+      }
     }
 
-    return _errorResult(withSearch.statusCode, withSearch.errorDetail, isArabic);
+    return _errorResult(lastOutcome.statusCode, lastOutcome.errorDetail, isArabic);
+  }
+
+  /// Queries Google's live ListModels endpoint once per API key and ranks
+  /// the fastest active Flash chat models automatically.
+  Future<List<String>> _resolveChatModels(String apiKey) async {
+    if (_cachedKey == apiKey && _discoveredModels.isNotEmpty) {
+      return _discoveredModels;
+    }
+
+    try {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey&pageSize=100',
+      );
+      final resp = await http.get(uri).timeout(const Duration(seconds: 10));
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body) as Map<String, dynamic>;
+        final rawList = body['models'] as List<dynamic>? ?? [];
+        final candidates = <String>[];
+
+        for (final item in rawList) {
+          if (item is! Map) continue;
+          final methods = (item['supportedGenerationMethods'] as List<dynamic>? ?? [])
+              .map((e) => e.toString())
+              .toList();
+          if (!methods.contains('generateContent')) continue;
+
+          final fullName = (item['name'] ?? '').toString();
+          final id = fullName.startsWith('models/')
+              ? fullName.substring(7)
+              : fullName;
+          final lower = id.toLowerCase();
+
+          // Filter to text/multimodal Gemini chat models (exclude tts, audio, image, embed, robotics)
+          if (!lower.startsWith('gemini-')) continue;
+          if (lower.contains('tts') ||
+              lower.contains('audio') ||
+              lower.contains('image') ||
+              lower.contains('embed') ||
+              lower.contains('robotics') ||
+              lower.contains('computer-use') ||
+              lower.contains('deep-research') ||
+              lower.contains('live')) {
+            continue;
+          }
+          candidates.add(id);
+        }
+
+        candidates.sort((a, b) => _scoreModel(b).compareTo(_scoreModel(a)));
+        if (candidates.isNotEmpty) {
+          _cachedKey = apiKey;
+          _discoveredModels = candidates;
+          return candidates;
+        }
+      }
+    } catch (_) {}
+
+    // Fallback list if ListModels couldn't be reached
+    return const [
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3-flash-preview',
+      'gemini-2.5-flash',
+    ];
+  }
+
+  int _scoreModel(String id) {
+    final l = id.toLowerCase();
+    int score = 0;
+    // Prefer flash models for speed
+    if (l.contains('flash')) score += 200;
+    // Prefer standard flash slightly over flash-lite for richer answers
+    if (l.contains('flash') && !l.contains('lite')) score += 30;
+    // Prefer newer major/minor versions
+    final ver = RegExp(r'gemini-(\d+)(?:\.(\d+))?').firstMatch(l);
+    if (ver != null) {
+      final major = int.tryParse(ver.group(1) ?? '0') ?? 0;
+      final minor = int.tryParse(ver.group(2) ?? '0') ?? 0;
+      score += major * 100 + minor * 10;
+    }
+    // Prefer stable over preview/exp
+    if (!l.contains('preview') && !l.contains('exp')) score += 20;
+    // Slight penalty for dated snapshots when clean alias exists
+    if (RegExp(r'-\d{2}-\d{2,4}').hasMatch(l)) score -= 5;
+    return score;
   }
 
   Future<_StreamOutcome> _streamGemini({
+    required String modelId,
     required String prompt,
     required String apiKey,
     required bool isArabic,
@@ -88,6 +197,7 @@ class AiService {
     required List<ReminderItem> reminders,
     required List<ChatMessage> history,
     required bool useSearch,
+    required bool useThinkingConfig,
     required void Function(String partialText, List<ChatSource> sources) onChunk,
   }) async {
     final client = http.Client();
@@ -121,7 +231,6 @@ ADD_REMINDER:{"title":"<title>","hour":<0-23>,"minute":<0-59>,"repeatDaily":<tru
 Otherwise do not include ADD_REMINDER.
 ''';
 
-      // Build clean multi-turn history (last 16 non-error messages)
       final validHistory = history
           .where((m) => !m.isError && m.text.trim().isNotEmpty && !m.isStreaming)
           .toList();
@@ -149,6 +258,11 @@ Otherwise do not include ADD_REMINDER.
         });
       }
 
+      final genConfig = <String, dynamic>{'temperature': 0.7};
+      if (useThinkingConfig) {
+        genConfig['thinkingConfig'] = {'thinkingBudget': 0};
+      }
+
       final payload = <String, dynamic>{
         'system_instruction': {
           'parts': [
@@ -156,10 +270,7 @@ Otherwise do not include ADD_REMINDER.
           ]
         },
         'contents': contents,
-        'generationConfig': {
-          'temperature': 0.7,
-          'thinkingConfig': {'thinkingBudget': 0},
-        },
+        'generationConfig': genConfig,
       };
       if (useSearch) {
         payload['tools'] = [
@@ -168,7 +279,7 @@ Otherwise do not include ADD_REMINDER.
       }
 
       final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$_model:streamGenerateContent?alt=sse&key=$apiKey',
+        'https://generativelanguage.googleapis.com/v1beta/models/$modelId:streamGenerateContent?alt=sse&key=$apiKey',
       );
 
       final request = http.Request('POST', uri)
@@ -219,7 +330,6 @@ Otherwise do not include ADD_REMINDER.
             }
           }
 
-          // Collect live Google Search grounding sources
           final chunks =
               cand['groundingMetadata']?['groundingChunks'] as List<dynamic>?;
           if (chunks != null) {
@@ -237,28 +347,35 @@ Otherwise do not include ADD_REMINDER.
             }
           }
 
-          // Hide ADD_REMINDER marker while streaming so user sees clean prose
           final rawSoFar = fullBuffer.toString();
           final markerIdx = rawSoFar.indexOf(_actionMarker);
-          final visible =
-              markerIdx == -1 ? rawSoFar : rawSoFar.substring(0, markerIdx).trimRight();
+          final visible = markerIdx == -1
+              ? rawSoFar
+              : rawSoFar.substring(0, markerIdx).trimRight();
           if (visible.isNotEmpty) {
             onChunk(visible, sourceMap.values.take(4).toList());
           }
-        } catch (_) {
-          // Skip malformed SSE frames safely.
-        }
+        } catch (_) {}
       }
 
       final rawFinal = fullBuffer.toString().trim();
       if (rawFinal.isEmpty) {
-        return const _StreamOutcome(ok: false, statusCode: 204, errorDetail: 'Empty reply');
+        return const _StreamOutcome(
+          ok: false,
+          statusCode: 204,
+          errorDetail: 'Empty reply',
+        );
       }
 
-      final extracted = _extractAction(rawFinal, sourceMap.values.take(4).toList());
+      final extracted =
+          _extractAction(rawFinal, sourceMap.values.take(4).toList());
       return _StreamOutcome(ok: true, result: extracted);
     } on TimeoutException {
-      return const _StreamOutcome(ok: false, statusCode: 408, errorDetail: 'Timeout');
+      return const _StreamOutcome(
+        ok: false,
+        statusCode: 408,
+        errorDetail: 'Timeout',
+      );
     } catch (e) {
       return _StreamOutcome(ok: false, statusCode: 0, errorDetail: e.toString());
     } finally {
@@ -268,7 +385,10 @@ Otherwise do not include ADD_REMINDER.
 
   AiActionResult _errorResult(int status, String detail, bool isArabic) {
     String msg;
-    if (status == 400 || status == 403 || detail.toLowerCase().contains('api key')) {
+    if (status == 400 ||
+        status == 401 ||
+        status == 403 ||
+        detail.toLowerCase().contains('api key')) {
       msg = isArabic
           ? 'مفتاح Gemini API غير صحيح أو غير مفعّل. راجعه من الإعدادات ← الخصوصية.'
           : 'Your Gemini API key appears invalid or restricted. Check it in Settings → Privacy.';
@@ -440,14 +560,6 @@ Otherwise do not include ADD_REMINDER.
         reply: isArabic
             ? 'النبض ${metrics.heartRate}، الأكسجين ${metrics.spo2}%، خطواتك ${s.formatNumber(metrics.steps)}، ونومك ${metrics.sleepFormatted}.'
             : 'HR ${metrics.heartRate} BPM, SpO2 ${metrics.spo2}%, ${s.formatNumber(metrics.steps)} steps, and ${metrics.sleepFormatted} sleep.',
-      );
-    }
-
-    if (q.contains('ازيك') || q.contains('أزيك') || q.contains('اهلا') || q.contains('أهلا') || q.contains('سلام') || q.contains('hello') || q.contains('hi')) {
-      return AiActionResult(
-        reply: isArabic
-            ? 'أهلاً بيك! أنا حالياً في الوضع الأوفلاين. عشان أتكلم معاك في أي موضوع وأبحثلك على جوجل بصوت طبيعي، ضيف مفتاح Gemini API من الإعدادات ← الخصوصية.'
-            : 'Hey! I\'m currently in offline mode. Add your free Gemini API key in Settings → Privacy so I can chat about anything with live Google Search and natural voice.',
       );
     }
 

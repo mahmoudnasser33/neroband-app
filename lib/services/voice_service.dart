@@ -8,12 +8,12 @@ import 'package:http/http.dart' as http;
 /// (supports expressive Egyptian Arabic & English using the same Gemini API key),
 /// with an automatic enhanced offline Android TTS fallback.
 class VoiceService {
-  static const _ttsModel = 'gemini-2.5-flash-preview-tts';
-
   final AudioPlayer _player = AudioPlayer();
   final FlutterTts _offlineTts = FlutterTts();
   void Function()? _onComplete;
   bool _offlineConfigured = false;
+  String? _cachedKey;
+  List<String> _ttsModels = [];
 
   void setCompletionHandler(void Function() handler) {
     _onComplete = handler;
@@ -99,63 +99,108 @@ class VoiceService {
     }
   }
 
+  Future<List<String>> _resolveTtsModels(String apiKey) async {
+    if (_cachedKey == apiKey && _ttsModels.isNotEmpty) return _ttsModels;
+    try {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey&pageSize=100',
+      );
+      final resp = await http.get(uri).timeout(const Duration(seconds: 8));
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body) as Map<String, dynamic>;
+        final rawList = body['models'] as List<dynamic>? ?? [];
+        final found = <String>[];
+        for (final item in rawList) {
+          if (item is! Map) continue;
+          final fullName = (item['name'] ?? '').toString();
+          final id = fullName.startsWith('models/')
+              ? fullName.substring(7)
+              : fullName;
+          if (id.toLowerCase().contains('tts')) {
+            found.add(id);
+          }
+        }
+        // Prefer low-latency lite TTS first, then newer versions
+        found.sort((a, b) {
+          final aLite = a.toLowerCase().contains('lite') ? 1 : 0;
+          final bLite = b.toLowerCase().contains('lite') ? 1 : 0;
+          if (aLite != bLite) return bLite.compareTo(aLite);
+          return b.compareTo(a);
+        });
+        if (found.isNotEmpty) {
+          _cachedKey = apiKey;
+          _ttsModels = found;
+          return found;
+        }
+      }
+    } catch (_) {}
+    return const [
+      'gemini-3.8-flash-lite-tts',
+      'gemini-3.8-flash-tts',
+      'gemini-2.5-flash-preview-tts',
+    ];
+  }
+
   Future<Uint8List?> _synthesizeGeminiWav({
     required String text,
     required String apiKey,
     required bool isArabic,
     required String voiceName,
   }) async {
-    try {
-      final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/$_ttsModel:generateContent?key=$apiKey',
-      );
-      final spokenPrompt = isArabic
-          ? 'اقرأ النص التالي بصوت طبيعي ودود وواضح باللهجة المصرية:\n$text'
-          : 'Read the following text in a natural, warm, friendly tone:\n$text';
+    final models = await _resolveTtsModels(apiKey);
+    final spokenPrompt = isArabic
+        ? 'اقرأ النص التالي بصوت طبيعي ودود وواضح باللهجة المصرية:\n$text'
+        : 'Read the following text in a natural, warm, friendly tone:\n$text';
 
-      final resp = await http
-          .post(
-            uri,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'contents': [
-                {
-                  'parts': [
-                    {'text': spokenPrompt}
-                  ]
-                }
-              ],
-              'generationConfig': {
-                'responseModalities': ['AUDIO'],
-                'speechConfig': {
-                  'voiceConfig': {
-                    'prebuiltVoiceConfig': {'voiceName': voiceName}
+    for (final modelId in models.take(2)) {
+      try {
+        final uri = Uri.parse(
+          'https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey',
+        );
+
+        final resp = await http
+            .post(
+              uri,
+              headers: {'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'contents': [
+                  {
+                    'parts': [
+                      {'text': spokenPrompt}
+                    ]
+                  }
+                ],
+                'generationConfig': {
+                  'responseModalities': ['AUDIO'],
+                  'speechConfig': {
+                    'voiceConfig': {
+                      'prebuiltVoiceConfig': {'voiceName': voiceName}
+                    }
                   }
                 }
-              }
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+              }),
+            )
+            .timeout(const Duration(seconds: 10));
 
-      if (resp.statusCode != 200) return null;
-      final body = jsonDecode(resp.body) as Map<String, dynamic>;
-      final candidates = body['candidates'] as List<dynamic>?;
-      if (candidates == null || candidates.isEmpty) return null;
-      final parts = candidates[0]['content']?['parts'] as List<dynamic>?;
-      if (parts == null || parts.isEmpty) return null;
+        if (resp.statusCode != 200) continue;
+        final body = jsonDecode(resp.body) as Map<String, dynamic>;
+        final candidates = body['candidates'] as List<dynamic>?;
+        if (candidates == null || candidates.isEmpty) continue;
+        final parts = candidates[0]['content']?['parts'] as List<dynamic>?;
+        if (parts == null || parts.isEmpty) continue;
 
-      final inlineData = parts[0]['inlineData'] as Map<String, dynamic>?;
-      final b64 = inlineData?['data'] as String?;
-      final mime = (inlineData?['mimeType'] as String? ?? '').toLowerCase();
-      if (b64 == null || b64.isEmpty) return null;
+        final inlineData = parts[0]['inlineData'] as Map<String, dynamic>?;
+        final b64 = inlineData?['data'] as String?;
+        final mime = (inlineData?['mimeType'] as String? ?? '').toLowerCase();
+        if (b64 == null || b64.isEmpty) continue;
 
-      final pcm = base64Decode(b64);
-      final rateMatch = RegExp(r'rate=(\d+)').firstMatch(mime);
-      final sampleRate = int.tryParse(rateMatch?.group(1) ?? '') ?? 24000;
-      return _wrapPcmAsWav(pcm, sampleRate: sampleRate, channels: 1, bitsPerSample: 16);
-    } catch (_) {
-      return null;
+        final pcm = base64Decode(b64);
+        final rateMatch = RegExp(r'rate=(\d+)').firstMatch(mime);
+        final sampleRate = int.tryParse(rateMatch?.group(1) ?? '') ?? 24000;
+        return _wrapPcmAsWav(pcm, sampleRate: sampleRate, channels: 1, bitsPerSample: 16);
+      } catch (_) {}
     }
+    return null;
   }
 
   /// Prepends a standard 44-byte RIFF/WAV header to raw linear PCM bytes.
