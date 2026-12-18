@@ -48,6 +48,7 @@ class AppController extends ChangeNotifier {
   WatchConnectionState _connectionState = WatchConnectionState.simulator;
   NeroVoiceState _voiceState = NeroVoiceState.idle;
   String _liveTranscript = '';
+  double _soundLevel = 0.0;
   bool _highHrSimulated = false;
 
   Timer? _simTimer;
@@ -84,6 +85,7 @@ class AppController extends ChangeNotifier {
   WatchConnectionState get connectionState => _connectionState;
   NeroVoiceState get voiceState => _voiceState;
   String get liveTranscript => _liveTranscript;
+  double get soundLevel => _soundLevel;
   bool get isHighHeartRate => _metrics.heartRate >= _hrThreshold;
   AppStrings get s => AppStrings(_isArabic);
 
@@ -404,6 +406,7 @@ class AppController extends ChangeNotifier {
     if (_voiceState == NeroVoiceState.listening) {
       await _stt.stop();
       _voiceState = NeroVoiceState.idle;
+      _soundLevel = 0.0;
       final spoken = _liveTranscript.trim();
       _liveTranscript = '';
       notifyListeners();
@@ -433,6 +436,7 @@ class AppController extends ChangeNotifier {
               if (_voiceState == NeroVoiceState.listening) {
                 final spoken = _liveTranscript.trim();
                 _liveTranscript = '';
+                _soundLevel = 0.0;
                 _voiceState = NeroVoiceState.idle;
                 notifyListeners();
                 if (spoken.isNotEmpty) {
@@ -444,6 +448,7 @@ class AppController extends ChangeNotifier {
           onError: (_) {
             _voiceState = NeroVoiceState.idle;
             _liveTranscript = '';
+            _soundLevel = 0.0;
             notifyListeners();
           },
         );
@@ -462,6 +467,13 @@ class AppController extends ChangeNotifier {
 
     await _stt.listen(
       localeId: _isArabic ? 'ar_EG' : 'en_US',
+      listenFor: const Duration(seconds: 30),
+      pauseFor: const Duration(seconds: 2),
+      onSoundLevelChange: (level) {
+        // Android speech sound levels typically range -2 .. 10 dB.
+        _soundLevel = ((level + 2.0) / 12.0).clamp(0.0, 1.0);
+        notifyListeners();
+      },
       onResult: (result) {
         _liveTranscript = result.recognizedWords;
         notifyListeners();
@@ -474,22 +486,45 @@ class AppController extends ChangeNotifier {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
 
+    await voice.stop();
+
     _messages.add(ChatMessage(
       id: '${DateTime.now().microsecondsSinceEpoch}_u',
       text: trimmed,
       isUser: true,
       timestamp: DateTime.now(),
     ));
+
+    final aiMsgId = '${DateTime.now().microsecondsSinceEpoch}_a';
+    _messages.add(ChatMessage(
+      id: aiMsgId,
+      text: '',
+      isUser: false,
+      timestamp: DateTime.now(),
+      isStreaming: true,
+    ));
     _voiceState = NeroVoiceState.thinking;
     notifyListeners();
 
-    final result = await ai.ask(
+    final aiIndex = _messages.indexWhere((m) => m.id == aiMsgId);
+
+    final result = await ai.askStream(
       prompt: trimmed,
       apiKey: _geminiApiKey,
       isArabic: _isArabic,
       metrics: _metrics,
       reminders: _reminders,
       history: _messages,
+      onChunk: (partial, sources) {
+        if (aiIndex >= 0 && aiIndex < _messages.length) {
+          _messages[aiIndex] = _messages[aiIndex].copyWith(
+            text: partial,
+            sources: sources,
+            isStreaming: true,
+          );
+          notifyListeners();
+        }
+      },
     );
 
     if (result.newReminder != null) {
@@ -499,22 +534,25 @@ class AppController extends ChangeNotifier {
       }
     }
 
-    _messages.add(ChatMessage(
-      id: '${DateTime.now().microsecondsSinceEpoch}_a',
-      text: result.reply,
-      isUser: false,
-      timestamp: DateTime.now(),
-    ));
+    if (aiIndex >= 0 && aiIndex < _messages.length) {
+      _messages[aiIndex] = _messages[aiIndex].copyWith(
+        text: result.reply,
+        sources: result.sources,
+        isStreaming: false,
+        isError: result.isError,
+      );
+    }
 
-    if (_readAloud) {
+    if (_readAloud && !result.isError && result.reply.isNotEmpty) {
       _voiceState = NeroVoiceState.speaking;
       notifyListeners();
-      await voice.speak(
+      // Start TTS synthesis without blocking UI rendering of the completed reply.
+      unawaited(voice.speak(
         text: result.reply,
         apiKey: _geminiApiKey,
         isArabic: _isArabic,
         voiceName: _voiceName,
-      );
+      ));
     } else {
       _voiceState = NeroVoiceState.idle;
       notifyListeners();

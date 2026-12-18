@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'screens/home_shell.dart';
+import 'screens/splash_screen.dart';
 import 'services/ai_service.dart';
 import 'services/ble_watch_service.dart';
 import 'services/notification_service.dart';
@@ -60,7 +60,7 @@ class NeroBandApp extends StatelessWidget {
               child: child ?? const SizedBox.shrink(),
             );
           },
-          home: HomeShell(controller: controller),
+          home: SplashScreen(controller: controller),
         );
       },
     );

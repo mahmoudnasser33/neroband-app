@@ -19,12 +19,21 @@ class AppStrings {
   String get connectingWatch => isArabic ? 'جاري الاتصال...' : 'Connecting...';
 
   // Screen 1: Nero AI
+  String get splashTagline =>
+      isArabic ? 'مساعدك الذكي المتصل بساعتك' : 'Your AI Smart Watch Companion';
   String get neroGreeting => isArabic ? 'أهلاً، أنا نيرو' : 'Hi, I\'m Nero';
   String get neroSubtitle => isArabic ? 'أقدر أساعدك إزاي؟' : 'How can I help you?';
   String get tapToSpeak => isArabic ? 'اضغط واتكلم' : 'Tap to speak';
+  String get tapToStop => isArabic ? 'اضغط للإرسال' : 'Tap to send';
   String get listening => isArabic ? 'أنا سامعك...' : 'Listening...';
-  String get thinking => isArabic ? 'جاري التفكير...' : 'Thinking...';
+  String get thinking => isArabic ? 'جاري البحث والتفكير...' : 'Searching & thinking...';
   String get speaking => isArabic ? 'نيرو يتحدث...' : 'Nero is speaking...';
+  String get sourcesLabel => isArabic ? 'المصادر' : 'Sources';
+  String get linkCopied => isArabic ? 'تم نسخ رابط المصدر' : 'Source link copied';
+  String get apiKeyBanner => isArabic
+      ? 'الوضع الأوفلاين نشط • أضف مفتاح Gemini للبحث والصوت الطبيعي'
+      : 'Offline mode • Add Gemini key for live search & natural voice';
+  String get addKeyBtn => isArabic ? 'تفعيل' : 'Activate';
   String get mySteps => isArabic ? 'خطواتي' : 'My Steps';
   String get mySchedule => isArabic ? 'مواعيدي' : 'My Schedule';
   String get writeToNero => isArabic ? 'اكتب لنيرو...' : 'Message Nero...';

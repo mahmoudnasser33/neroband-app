@@ -62,7 +62,7 @@ class VoiceService {
     required bool isArabic,
     required String voiceName,
   }) async {
-    final cleaned = text.trim();
+    final cleaned = _cleanForSpeech(text);
     if (cleaned.isEmpty) {
       _onComplete?.call();
       return;
@@ -135,7 +135,7 @@ class VoiceService {
               }
             }),
           )
-          .timeout(const Duration(seconds: 20));
+          .timeout(const Duration(seconds: 10));
 
       if (resp.statusCode != 200) return null;
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
@@ -194,6 +194,19 @@ class VoiceService {
     out.setRange(0, 44, header.buffer.asUint8List());
     out.setRange(44, 44 + dataSize, pcm);
     return out;
+  }
+
+  /// Strips markdown, URLs, and excessive symbols for faster, cleaner speech.
+  String _cleanForSpeech(String raw) {
+    var t = raw
+        .replaceAll(RegExp(r'https?://\S+'), '')
+        .replaceAll(RegExp(r'[*_`#>\[\]]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (t.length > 520) {
+      t = t.substring(0, 520);
+    }
+    return t;
   }
 
   Future<void> stop() async {

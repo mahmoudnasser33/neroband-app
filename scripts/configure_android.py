@@ -1,6 +1,7 @@
 """Patches AndroidManifest.xml and app/build.gradle(.kts) after `flutter create`."""
 import pathlib
 import re
+import shutil
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
@@ -121,6 +122,28 @@ def patch_gradle_groovy() -> None:
     print("[OK] Patched build.gradle")
 
 
+def copy_launcher_icons() -> None:
+    icons_root = ROOT / "assets" / "icons"
+    res_root = ROOT / "android" / "app" / "src" / "main" / "res"
+    if not icons_root.exists():
+        return
+    # Remove any default adaptive-icon XML folder so mipmap ic_launcher.png is used cleanly
+    anydpi = res_root / "mipmap-anydpi-v26"
+    if anydpi.exists():
+        shutil.rmtree(anydpi)
+    count = 0
+    for mipmap_dir in icons_root.iterdir():
+        if not mipmap_dir.is_dir():
+            continue
+        src_icon = mipmap_dir / "ic_launcher.png"
+        if src_icon.exists():
+            dst_dir = res_root / mipmap_dir.name
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_icon, dst_dir / "ic_launcher.png")
+            count += 1
+    print(f"[OK] Installed {count} custom NeroBand launcher icons")
+
+
 if __name__ == "__main__":
     patch_manifest()
     if GRADLE_KTS.exists():
@@ -129,3 +152,4 @@ if __name__ == "__main__":
         patch_gradle_groovy()
     else:
         raise FileNotFoundError("Neither build.gradle.kts nor build.gradle found.")
+    copy_launcher_icons()
