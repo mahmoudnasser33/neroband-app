@@ -1,0 +1,212 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
+
+/// Natural human-like speech synthesis using Gemini 2.5 Flash TTS
+/// (supports expressive Egyptian Arabic & English using the same Gemini API key),
+/// with an automatic enhanced offline Android TTS fallback.
+class VoiceService {
+  static const _ttsModel = 'gemini-2.5-flash-preview-tts';
+
+  final AudioPlayer _player = AudioPlayer();
+  final FlutterTts _offlineTts = FlutterTts();
+  void Function()? _onComplete;
+  bool _offlineConfigured = false;
+
+  void setCompletionHandler(void Function() handler) {
+    _onComplete = handler;
+    _player.onPlayerComplete.listen((_) => _onComplete?.call());
+    _offlineTts.setCompletionHandler(() => _onComplete?.call());
+  }
+
+  Future<void> configureOffline({required bool isArabic}) async {
+    try {
+      await _offlineTts.setLanguage(isArabic ? 'ar-EG' : 'en-US');
+      await _offlineTts.setSpeechRate(0.48);
+      await _offlineTts.setPitch(1.0);
+
+      // Prefer a higher-quality Google network/local voice when available.
+      final rawVoices = await _offlineTts.getVoices;
+      if (rawVoices is List) {
+        final targetPrefix = isArabic ? 'ar' : 'en';
+        Map<String, String>? bestVoice;
+        for (final entry in rawVoices) {
+          if (entry is! Map) continue;
+          final name = (entry['name'] ?? '').toString();
+          final locale = (entry['locale'] ?? '').toString().toLowerCase();
+          if (!locale.startsWith(targetPrefix)) continue;
+          final isEg = isArabic && locale.contains('eg');
+          final isNetwork = name.toLowerCase().contains('network') ||
+              name.toLowerCase().contains('wavenet');
+          if (bestVoice == null || isEg || isNetwork) {
+            bestVoice = {
+              'name': name,
+              'locale': (entry['locale'] ?? '').toString(),
+            };
+            if (isEg && isNetwork) break;
+          }
+        }
+        if (bestVoice != null) {
+          await _offlineTts.setVoice(bestVoice);
+        }
+      }
+      _offlineConfigured = true;
+    } catch (_) {}
+  }
+
+  Future<void> speak({
+    required String text,
+    required String apiKey,
+    required bool isArabic,
+    required String voiceName,
+  }) async {
+    final cleaned = text.trim();
+    if (cleaned.isEmpty) {
+      _onComplete?.call();
+      return;
+    }
+
+    await stop();
+
+    // 1. Try Gemini 2.5 Flash natural human TTS when an API key is configured.
+    if (apiKey.trim().isNotEmpty) {
+      final wav = await _synthesizeGeminiWav(
+        text: cleaned,
+        apiKey: apiKey.trim(),
+        isArabic: isArabic,
+        voiceName: voiceName,
+      );
+      if (wav != null) {
+        try {
+          await _player.play(BytesSource(wav, mimeType: 'audio/wav'));
+          return;
+        } catch (_) {
+          // Fall through to offline TTS if playback fails.
+        }
+      }
+    }
+
+    // 2. Fallback to enhanced offline Android TTS.
+    try {
+      if (!_offlineConfigured) {
+        await configureOffline(isArabic: isArabic);
+      }
+      await _offlineTts.speak(cleaned);
+    } catch (_) {
+      _onComplete?.call();
+    }
+  }
+
+  Future<Uint8List?> _synthesizeGeminiWav({
+    required String text,
+    required String apiKey,
+    required bool isArabic,
+    required String voiceName,
+  }) async {
+    try {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$_ttsModel:generateContent?key=$apiKey',
+      );
+      final spokenPrompt = isArabic
+          ? 'اقرأ النص التالي بصوت طبيعي ودود وواضح باللهجة المصرية:\n$text'
+          : 'Read the following text in a natural, warm, friendly tone:\n$text';
+
+      final resp = await http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [
+                {
+                  'parts': [
+                    {'text': spokenPrompt}
+                  ]
+                }
+              ],
+              'generationConfig': {
+                'responseModalities': ['AUDIO'],
+                'speechConfig': {
+                  'voiceConfig': {
+                    'prebuiltVoiceConfig': {'voiceName': voiceName}
+                  }
+                }
+              }
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      if (resp.statusCode != 200) return null;
+      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      final candidates = body['candidates'] as List<dynamic>?;
+      if (candidates == null || candidates.isEmpty) return null;
+      final parts = candidates[0]['content']?['parts'] as List<dynamic>?;
+      if (parts == null || parts.isEmpty) return null;
+
+      final inlineData = parts[0]['inlineData'] as Map<String, dynamic>?;
+      final b64 = inlineData?['data'] as String?;
+      final mime = (inlineData?['mimeType'] as String? ?? '').toLowerCase();
+      if (b64 == null || b64.isEmpty) return null;
+
+      final pcm = base64Decode(b64);
+      final rateMatch = RegExp(r'rate=(\d+)').firstMatch(mime);
+      final sampleRate = int.tryParse(rateMatch?.group(1) ?? '') ?? 24000;
+      return _wrapPcmAsWav(pcm, sampleRate: sampleRate, channels: 1, bitsPerSample: 16);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Prepends a standard 44-byte RIFF/WAV header to raw linear PCM bytes.
+  Uint8List _wrapPcmAsWav(
+    Uint8List pcm, {
+    required int sampleRate,
+    required int channels,
+    required int bitsPerSample,
+  }) {
+    final byteRate = sampleRate * channels * (bitsPerSample ~/ 8);
+    final blockAlign = channels * (bitsPerSample ~/ 8);
+    final dataSize = pcm.length;
+    final header = ByteData(44);
+
+    void writeAscii(int offset, String s) {
+      for (int i = 0; i < s.length; i++) {
+        header.setUint8(offset + i, s.codeUnitAt(i));
+      }
+    }
+
+    writeAscii(0, 'RIFF');
+    header.setUint32(4, 36 + dataSize, Endian.little);
+    writeAscii(8, 'WAVE');
+    writeAscii(12, 'fmt ');
+    header.setUint32(16, 16, Endian.little);
+    header.setUint16(20, 1, Endian.little); // PCM format
+    header.setUint16(22, channels, Endian.little);
+    header.setUint32(24, sampleRate, Endian.little);
+    header.setUint32(28, byteRate, Endian.little);
+    header.setUint16(32, blockAlign, Endian.little);
+    header.setUint16(34, bitsPerSample, Endian.little);
+    writeAscii(36, 'data');
+    header.setUint32(40, dataSize, Endian.little);
+
+    final out = Uint8List(44 + dataSize);
+    out.setRange(0, 44, header.buffer.asUint8List());
+    out.setRange(44, 44 + dataSize, pcm);
+    return out;
+  }
+
+  Future<void> stop() async {
+    try {
+      await _player.stop();
+    } catch (_) {}
+    try {
+      await _offlineTts.stop();
+    } catch (_) {}
+  }
+
+  void dispose() {
+    _player.dispose();
+    _offlineTts.stop();
+  }
+}

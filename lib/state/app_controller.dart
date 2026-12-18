@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
-import 'package:flutter_tts/flutter_tts.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
@@ -14,6 +13,7 @@ import '../services/ai_service.dart';
 import '../services/ble_watch_service.dart';
 import '../services/notification_service.dart';
 import '../services/storage_service.dart';
+import '../services/voice_service.dart';
 
 enum NeroVoiceState { idle, listening, thinking, speaking }
 
@@ -23,18 +23,19 @@ class AppController extends ChangeNotifier {
   final NotificationService notifications;
   final BleWatchService ble;
   final AiService ai;
+  final VoiceService voice;
 
   final SpeechToText _stt = SpeechToText();
-  final FlutterTts _tts = FlutterTts();
   final Random _rng = Random();
 
   bool _isDark = true;
   bool _isArabic = true;
-  bool _readAloud = false;
+  bool _readAloud = true;
   bool _reminderAlerts = true;
   bool _watchVibration = true;
   bool _simulatorMode = true;
   String _geminiApiKey = '';
+  String _voiceName = 'Puck';
   int _hrThreshold = 120;
 
   int _currentTab = 0;
@@ -59,6 +60,7 @@ class AppController extends ChangeNotifier {
     required this.notifications,
     required this.ble,
     required this.ai,
+    required this.voice,
   });
 
   // Getters
@@ -69,6 +71,8 @@ class AppController extends ChangeNotifier {
   bool get watchVibration => _watchVibration;
   bool get simulatorMode => _simulatorMode;
   String get geminiApiKey => _geminiApiKey;
+  bool get hasBuiltInApiKey => storage.hasBuiltInApiKey;
+  String get voiceName => _voiceName;
   int get hrThreshold => _hrThreshold;
   int get currentTab => _currentTab;
   DateTime get selectedDate => _selectedDate;
@@ -92,6 +96,7 @@ class AppController extends ChangeNotifier {
     _watchVibration = storage.watchVibration;
     _simulatorMode = storage.simulatorMode;
     _geminiApiKey = storage.geminiApiKey;
+    _voiceName = storage.voiceName;
     _hrThreshold = storage.hrThreshold;
     _reminders =
         storage.loadReminders() ?? ReminderItem.defaults(isArabic: _isArabic);
@@ -236,7 +241,7 @@ class AppController extends ChangeNotifier {
   Future<void> setReadAloud(bool value) async {
     _readAloud = value;
     await storage.setReadAloud(value);
-    if (!value) await _tts.stop();
+    if (!value) await voice.stop();
     notifyListeners();
   }
 
@@ -276,6 +281,12 @@ class AppController extends ChangeNotifier {
   Future<void> setGeminiApiKey(String key) async {
     _geminiApiKey = key.trim();
     await storage.setGeminiApiKey(_geminiApiKey);
+    notifyListeners();
+  }
+
+  Future<void> setVoiceName(String name) async {
+    _voiceName = name;
+    await storage.setVoiceName(name);
     notifyListeners();
   }
 
@@ -380,17 +391,13 @@ class AppController extends ChangeNotifier {
 
   // Voice & AI Assistant
   Future<void> _configureTts() async {
-    try {
-      await _tts.setLanguage(_isArabic ? 'ar' : 'en-US');
-      await _tts.setSpeechRate(0.5);
-      await _tts.setPitch(1.0);
-      _tts.setCompletionHandler(() {
-        if (_voiceState == NeroVoiceState.speaking) {
-          _voiceState = NeroVoiceState.idle;
-          notifyListeners();
-        }
-      });
-    } catch (_) {}
+    voice.setCompletionHandler(() {
+      if (_voiceState == NeroVoiceState.speaking) {
+        _voiceState = NeroVoiceState.idle;
+        notifyListeners();
+      }
+    });
+    await voice.configureOffline(isArabic: _isArabic);
   }
 
   Future<String?> toggleVoiceListening() async {
@@ -407,7 +414,7 @@ class AppController extends ChangeNotifier {
     }
 
     if (_voiceState == NeroVoiceState.speaking) {
-      await _tts.stop();
+      await voice.stop();
       _voiceState = NeroVoiceState.idle;
       notifyListeners();
       return null;
@@ -482,6 +489,7 @@ class AppController extends ChangeNotifier {
       isArabic: _isArabic,
       metrics: _metrics,
       reminders: _reminders,
+      history: _messages,
     );
 
     if (result.newReminder != null) {
@@ -501,12 +509,12 @@ class AppController extends ChangeNotifier {
     if (_readAloud) {
       _voiceState = NeroVoiceState.speaking;
       notifyListeners();
-      try {
-        await _tts.speak(result.reply);
-      } catch (_) {
-        _voiceState = NeroVoiceState.idle;
-        notifyListeners();
-      }
+      await voice.speak(
+        text: result.reply,
+        apiKey: _geminiApiKey,
+        isArabic: _isArabic,
+        voiceName: _voiceName,
+      );
     } else {
       _voiceState = NeroVoiceState.idle;
       notifyListeners();
@@ -523,7 +531,7 @@ class AppController extends ChangeNotifier {
     _simTimer?.cancel();
     _minuteTimer?.cancel();
     _stt.stop();
-    _tts.stop();
+    voice.dispose();
     ble.dispose();
     super.dispose();
   }

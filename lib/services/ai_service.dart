@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../l10n/app_strings.dart';
+import '../models/chat_message.dart';
 import '../models/health_metrics.dart';
 import '../models/reminder_item.dart';
 
@@ -11,8 +12,8 @@ class AiActionResult {
   const AiActionResult({required this.reply, this.newReminder});
 }
 
-/// Connects Nero to Google Gemini REST API (when an API key is provided),
-/// and provides a fast, context-aware offline assistant as a fallback.
+/// Connects Nero to Google Gemini REST API (when an API key is provided)
+/// with full multi-turn conversation memory, plus an offline fallback.
 class AiService {
   static const _model = 'gemini-2.5-flash';
 
@@ -22,6 +23,7 @@ class AiService {
     required bool isArabic,
     required HealthMetrics metrics,
     required List<ReminderItem> reminders,
+    List<ChatMessage> history = const [],
   }) async {
     if (apiKey.trim().isNotEmpty) {
       final cloud = await _askGemini(
@@ -30,6 +32,7 @@ class AiService {
         isArabic: isArabic,
         metrics: metrics,
         reminders: reminders,
+        history: history,
       );
       if (cloud != null) return cloud;
     }
@@ -48,6 +51,7 @@ class AiService {
     required bool isArabic,
     required HealthMetrics metrics,
     required List<ReminderItem> reminders,
+    required List<ChatMessage> history,
   }) async {
     try {
       final s = AppStrings(isArabic);
@@ -57,9 +61,12 @@ class AiService {
           .join('\n');
 
       final systemInstruction = '''
-You are Nero, the friendly, concise smart-watch AI assistant inside the NeroBand app (paired with a LILYGO T-Watch).
-Respond in ${isArabic ? 'natural, warm Egyptian Arabic' : 'concise, friendly English'}.
-Current live watch telemetry:
+You are Nero, a warm, intelligent, human-like personal AI companion inside the NeroBand app (paired with a LILYGO T-Watch).
+You can have natural conversations and answer ANY question the user asks — general knowledge, studying, coding, daily life, advice, motivation, jokes, or casual chatting — NOT only watch or health topics!
+Speak in ${isArabic ? 'natural, warm, friendly Egyptian Arabic (عامية مصرية طبيعية وواضحة من غير تشكيل زيادة أو رموز تعبيرية كتير عشان الصوت يطلع طبيعي)' : 'natural, warm, friendly conversational English without emojis so it sounds great spoken aloud'}.
+Keep replies conversational, helpful, and easy to listen to (usually 1-4 sentences, or a bit longer if the user asks for an explanation).
+
+You also have live context from the user's NeroBand watch (mention it ONLY when relevant or asked):
 - Steps: ${metrics.steps} / ${metrics.dailyGoal}
 - Heart Rate: ${metrics.heartRate} BPM
 - Blood Oxygen (SpO2): ${metrics.spo2}%
@@ -69,11 +76,34 @@ Current live watch telemetry:
 Active reminders:
 ${remSummary.isEmpty ? 'None' : remSummary}
 
-Keep answers brief (1-3 sentences) so they sound natural when spoken aloud.
 If the user explicitly asks to add/schedule a reminder or alarm, append a single line at the very end in this exact format:
 ADD_REMINDER:{"title":"<title>","hour":<0-23>,"minute":<0-59>,"repeatDaily":<true|false>,"category":"<alarm|work|water|walk|medicine>"}
 Otherwise do not include ADD_REMINDER.
 ''';
+
+      // Build multi-turn conversation history (last 12 messages)
+      final recent = history.length > 12
+          ? history.sublist(history.length - 12)
+          : history;
+      final contents = <Map<String, dynamic>>[
+        for (final msg in recent)
+          {
+            'role': msg.isUser ? 'user' : 'model',
+            'parts': [
+              {'text': msg.text}
+            ],
+          },
+      ];
+      if (contents.isEmpty ||
+          contents.last['role'] != 'user' ||
+          contents.last['parts'][0]['text'] != prompt) {
+        contents.add({
+          'role': 'user',
+          'parts': [
+            {'text': prompt}
+          ],
+        });
+      }
 
       final uri = Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models/$_model:generateContent?key=$apiKey',
@@ -88,17 +118,10 @@ Otherwise do not include ADD_REMINDER.
                   {'text': systemInstruction}
                 ]
               },
-              'contents': [
-                {
-                  'role': 'user',
-                  'parts': [
-                    {'text': prompt}
-                  ]
-                }
-              ],
+              'contents': contents,
             }),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 20));
 
       if (resp.statusCode != 200) return null;
       final body = jsonDecode(resp.body) as Map<String, dynamic>;

@@ -10,8 +10,12 @@ class StorageService {
   static const _kWatchVibration = 'nero_watch_vibration';
   static const _kSimulatorMode = 'nero_simulator_mode';
   static const _kGeminiKey = 'nero_gemini_api_key';
+  static const _kVoiceName = 'nero_voice_name';
   static const _kHrThreshold = 'nero_hr_threshold';
   static const _kReminders = 'nero_reminders_json';
+
+  /// Optional key embedded securely at build time via `--dart-define=GEMINI_API_KEY=...`.
+  static const _builtInApiKey = String.fromEnvironment('GEMINI_API_KEY');
 
   SharedPreferences? _prefs;
 
@@ -25,7 +29,7 @@ class StorageService {
   bool get isArabic => _prefs?.getBool(_kIsArabic) ?? true;
   Future<void> setIsArabic(bool v) async => _prefs?.setBool(_kIsArabic, v);
 
-  bool get readAloud => _prefs?.getBool(_kReadAloud) ?? false;
+  bool get readAloud => _prefs?.getBool(_kReadAloud) ?? true;
   Future<void> setReadAloud(bool v) async => _prefs?.setBool(_kReadAloud, v);
 
   bool get reminderAlerts => _prefs?.getBool(_kReminderAlerts) ?? true;
@@ -37,8 +41,15 @@ class StorageService {
   bool get simulatorMode => _prefs?.getBool(_kSimulatorMode) ?? true;
   Future<void> setSimulatorMode(bool v) async => _prefs?.setBool(_kSimulatorMode, v);
 
-  String get geminiApiKey => _prefs?.getString(_kGeminiKey) ?? '';
+  String get geminiApiKey {
+    final saved = _prefs?.getString(_kGeminiKey)?.trim() ?? '';
+    return saved.isNotEmpty ? saved : _builtInApiKey;
+  }
+  bool get hasBuiltInApiKey => _builtInApiKey.isNotEmpty;
   Future<void> setGeminiApiKey(String v) async => _prefs?.setString(_kGeminiKey, v.trim());
+
+  String get voiceName => _prefs?.getString(_kVoiceName) ?? 'Puck';
+  Future<void> setVoiceName(String v) async => _prefs?.setString(_kVoiceName, v);
 
   int get hrThreshold => _prefs?.getInt(_kHrThreshold) ?? 120;
   Future<void> setHrThreshold(int v) async => _prefs?.setInt(_kHrThreshold, v);

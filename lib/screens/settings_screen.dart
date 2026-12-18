@@ -465,6 +465,27 @@ class SettingsScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        s.voiceStyleLabel,
+                        style: TextStyle(
+                          color: c.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      _SegmentedPill(
+                        firstLabel: s.voiceMale,
+                        secondLabel: s.voiceFemale,
+                        isSecondSelected: controller.voiceName == 'Kore',
+                        onSelectFirst: () => controller.setVoiceName('Puck'),
+                        onSelectSecond: () => controller.setVoiceName('Kore'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
                     title: Text(s.simulatorModeLabel, style: TextStyle(color: c.textPrimary, fontSize: 14, fontWeight: FontWeight.w600)),

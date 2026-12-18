@@ -6,6 +6,7 @@ import 'services/ai_service.dart';
 import 'services/ble_watch_service.dart';
 import 'services/notification_service.dart';
 import 'services/storage_service.dart';
+import 'services/voice_service.dart';
 import 'state/app_controller.dart';
 import 'theme/app_theme.dart';
 
@@ -18,6 +19,7 @@ Future<void> main() async {
     notifications: NotificationService(),
     ble: BleWatchService(),
     ai: AiService(),
+    voice: VoiceService(),
   );
   await controller.init();
 
