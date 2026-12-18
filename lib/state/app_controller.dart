@@ -1,0 +1,530 @@
+import 'dart:async';
+import 'dart:math';
+import 'package:flutter/material.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+
+import '../l10n/app_strings.dart';
+import '../models/chat_message.dart';
+import '../models/health_metrics.dart';
+import '../models/reminder_item.dart';
+import '../services/ai_service.dart';
+import '../services/ble_watch_service.dart';
+import '../services/notification_service.dart';
+import '../services/storage_service.dart';
+
+enum NeroVoiceState { idle, listening, thinking, speaking }
+
+/// Central application state connecting all 4 screens, BLE, AI, voice, and storage.
+class AppController extends ChangeNotifier {
+  final StorageService storage;
+  final NotificationService notifications;
+  final BleWatchService ble;
+  final AiService ai;
+
+  final SpeechToText _stt = SpeechToText();
+  final FlutterTts _tts = FlutterTts();
+  final Random _rng = Random();
+
+  bool _isDark = true;
+  bool _isArabic = true;
+  bool _readAloud = false;
+  bool _reminderAlerts = true;
+  bool _watchVibration = true;
+  bool _simulatorMode = true;
+  String _geminiApiKey = '';
+  int _hrThreshold = 120;
+
+  int _currentTab = 0;
+  DateTime _selectedDate = DateTime.now();
+  HealthMetrics _metrics = HealthMetrics.initial();
+  List<ReminderItem> _reminders = [];
+  final List<ChatMessage> _messages = [];
+  List<ScanResult> _scanResults = [];
+  bool _isScanning = false;
+  WatchConnectionState _connectionState = WatchConnectionState.simulator;
+  NeroVoiceState _voiceState = NeroVoiceState.idle;
+  String _liveTranscript = '';
+  bool _highHrSimulated = false;
+
+  Timer? _simTimer;
+  Timer? _minuteTimer;
+  String _lastFiredMinuteKey = '';
+  bool _sttInitialized = false;
+
+  AppController({
+    required this.storage,
+    required this.notifications,
+    required this.ble,
+    required this.ai,
+  });
+
+  // Getters
+  bool get isDark => _isDark;
+  bool get isArabic => _isArabic;
+  bool get readAloud => _readAloud;
+  bool get reminderAlerts => _reminderAlerts;
+  bool get watchVibration => _watchVibration;
+  bool get simulatorMode => _simulatorMode;
+  String get geminiApiKey => _geminiApiKey;
+  int get hrThreshold => _hrThreshold;
+  int get currentTab => _currentTab;
+  DateTime get selectedDate => _selectedDate;
+  HealthMetrics get metrics => _metrics;
+  List<ReminderItem> get reminders => List.unmodifiable(_reminders);
+  List<ChatMessage> get messages => List.unmodifiable(_messages);
+  List<ScanResult> get scanResults => List.unmodifiable(_scanResults);
+  bool get isScanning => _isScanning;
+  WatchConnectionState get connectionState => _connectionState;
+  NeroVoiceState get voiceState => _voiceState;
+  String get liveTranscript => _liveTranscript;
+  bool get isHighHeartRate => _metrics.heartRate >= _hrThreshold;
+  AppStrings get s => AppStrings(_isArabic);
+
+  Future<void> init() async {
+    await storage.init();
+    _isDark = storage.isDark;
+    _isArabic = storage.isArabic;
+    _readAloud = storage.readAloud;
+    _reminderAlerts = storage.reminderAlerts;
+    _watchVibration = storage.watchVibration;
+    _simulatorMode = storage.simulatorMode;
+    _geminiApiKey = storage.geminiApiKey;
+    _hrThreshold = storage.hrThreshold;
+    _reminders =
+        storage.loadReminders() ?? ReminderItem.defaults(isArabic: _isArabic);
+    _connectionState = _simulatorMode
+        ? WatchConnectionState.simulator
+        : WatchConnectionState.disconnected;
+
+    await notifications.init();
+    await _configureTts();
+    _bindBleStreams();
+    _startSimulatorIfNeeded();
+    _startMinuteChecker();
+    notifyListeners();
+  }
+
+  void _bindBleStreams() {
+    ble.scanResults.listen((results) {
+      _scanResults = results;
+      notifyListeners();
+    });
+    ble.stateStream.listen((state) {
+      if (state == WatchConnectionState.disconnected && _simulatorMode) {
+        _connectionState = WatchConnectionState.simulator;
+      } else {
+        _connectionState = state;
+      }
+      notifyListeners();
+    });
+    ble.telemetryStream.listen((t) {
+      final newHr = t.heartRate ?? _metrics.heartRate;
+      final newHistory = List<double>.from(_metrics.heartRateHistory);
+      if (t.heartRate != null) {
+        newHistory.add(t.heartRate!.toDouble());
+        if (newHistory.length > 14) newHistory.removeAt(0);
+      }
+      _metrics = _metrics.copyWith(
+        heartRate: newHr,
+        spo2: t.spo2 ?? _metrics.spo2,
+        steps: t.steps ?? _metrics.steps,
+        sleepMinutes: t.sleepMinutes ?? _metrics.sleepMinutes,
+        batteryLevel: t.battery ?? _metrics.batteryLevel,
+        heartRateHistory: newHistory,
+        lastUpdated: DateTime.now(),
+      );
+      _checkHighHrAlert(newHr);
+      notifyListeners();
+    });
+  }
+
+  void _startSimulatorIfNeeded() {
+    _simTimer?.cancel();
+    if (!_simulatorMode || ble.isConnected) return;
+    _simTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!_simulatorMode || ble.isConnected) return;
+      final baseHr = _highHrSimulated ? 132 : 76;
+      final nextHr = (baseHr + _rng.nextInt(5) - 2).clamp(55, 165);
+      final nextSteps = _metrics.steps + (_rng.nextBool() ? _rng.nextInt(3) : 0);
+      final history = List<double>.from(_metrics.heartRateHistory)
+        ..add(nextHr.toDouble());
+      if (history.length > 14) history.removeAt(0);
+
+      _metrics = _metrics.copyWith(
+        heartRate: nextHr,
+        steps: nextSteps,
+        heartRateHistory: history,
+        lastUpdated: DateTime.now(),
+      );
+      notifyListeners();
+    });
+  }
+
+  void _startMinuteChecker() {
+    _minuteTimer?.cancel();
+    _minuteTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      if (!_reminderAlerts) return;
+      final now = DateTime.now();
+      final key = '${now.year}-${now.month}-${now.day}-${now.hour}:${now.minute}';
+      if (key == _lastFiredMinuteKey) return;
+      for (final r in _reminders) {
+        if (r.enabled && r.hour == now.hour && r.minute == now.minute) {
+          _lastFiredMinuteKey = key;
+          notifications.showInstant(
+            id: r.id,
+            title: 'NeroBand • ${r.title}',
+            body: _isArabic ? 'حان موعد: ${r.title}' : 'Time for: ${r.title}',
+          );
+          if (_watchVibration) {
+            ble.sendVibrateCommand(pattern: 'ALARM');
+          }
+          if (!r.repeatDaily) {
+            toggleReminder(r.id, false);
+          }
+        }
+      }
+    });
+  }
+
+  void _checkHighHrAlert(int hr) {
+    if (hr >= _hrThreshold) {
+      notifications.showInstant(
+        id: 9999,
+        title: s.highHrAlertTitle,
+        body: s.highHrAlertBody(hr),
+        isHealthAlert: true,
+      );
+      if (_watchVibration) {
+        ble.sendVibrateCommand(pattern: 'ALERT');
+      }
+    }
+  }
+
+  // Navigation & Settings
+  void setTab(int index) {
+    _currentTab = index;
+    notifyListeners();
+  }
+
+  void setSelectedDate(DateTime date) {
+    _selectedDate = date;
+    notifyListeners();
+  }
+
+  Future<void> setDarkMode(bool value) async {
+    _isDark = value;
+    await storage.setIsDark(value);
+    notifyListeners();
+  }
+
+  Future<void> setArabic(bool value) async {
+    if (_isArabic == value) return;
+    _isArabic = value;
+    await storage.setIsArabic(value);
+    await _configureTts();
+    await notifications.syncReminders(
+      _reminders,
+      enabled: _reminderAlerts,
+      isArabic: _isArabic,
+    );
+    notifyListeners();
+  }
+
+  Future<void> setReadAloud(bool value) async {
+    _readAloud = value;
+    await storage.setReadAloud(value);
+    if (!value) await _tts.stop();
+    notifyListeners();
+  }
+
+  Future<void> setReminderAlerts(bool value) async {
+    _reminderAlerts = value;
+    await storage.setReminderAlerts(value);
+    if (value) {
+      await Permission.notification.request();
+    }
+    await notifications.syncReminders(
+      _reminders,
+      enabled: _reminderAlerts,
+      isArabic: _isArabic,
+    );
+    notifyListeners();
+  }
+
+  Future<void> setWatchVibration(bool value) async {
+    _watchVibration = value;
+    await storage.setWatchVibration(value);
+    notifyListeners();
+  }
+
+  Future<void> setSimulatorMode(bool value) async {
+    _simulatorMode = value;
+    await storage.setSimulatorMode(value);
+    if (value && !ble.isConnected) {
+      _connectionState = WatchConnectionState.simulator;
+      _startSimulatorIfNeeded();
+    } else if (!value && !ble.isConnected) {
+      _simTimer?.cancel();
+      _connectionState = WatchConnectionState.disconnected;
+    }
+    notifyListeners();
+  }
+
+  Future<void> setGeminiApiKey(String key) async {
+    _geminiApiKey = key.trim();
+    await storage.setGeminiApiKey(_geminiApiKey);
+    notifyListeners();
+  }
+
+  Future<void> setHrThreshold(int val) async {
+    _hrThreshold = val;
+    await storage.setHrThreshold(val);
+    notifyListeners();
+  }
+
+  void simulateHighHeartRate(bool high) {
+    _highHrSimulated = high;
+    final hr = high ? (_hrThreshold + 12) : 76;
+    final history = high
+        ? <double>[72, 78, 86, 98, 112, 124, hr.toDouble() - 3, hr.toDouble()]
+        : <double>[66, 74, 70, 79, 75, 73, 84, 77, 74, 76];
+    _metrics = _metrics.copyWith(
+      heartRate: hr,
+      heartRateHistory: history,
+      lastUpdated: DateTime.now(),
+    );
+    if (high) _checkHighHrAlert(hr);
+    notifyListeners();
+  }
+
+  // Reminders CRUD
+  Future<void> addReminder(ReminderItem item) async {
+    _reminders = [..._reminders, item];
+    _sortReminders();
+    await _persistReminders();
+  }
+
+  Future<void> updateReminder(ReminderItem updated) async {
+    _reminders =
+        _reminders.map((r) => r.id == updated.id ? updated : r).toList();
+    _sortReminders();
+    await _persistReminders();
+  }
+
+  Future<void> toggleReminder(int id, bool enabled) async {
+    _reminders = _reminders
+        .map((r) => r.id == id ? r.copyWith(enabled: enabled) : r)
+        .toList();
+    await _persistReminders();
+  }
+
+  Future<void> deleteReminder(int id) async {
+    _reminders = _reminders.where((r) => r.id != id).toList();
+    await _persistReminders();
+  }
+
+  void _sortReminders() {
+    _reminders.sort((a, b) => (a.hour * 60 + a.minute).compareTo(b.hour * 60 + b.minute));
+  }
+
+  Future<void> _persistReminders() async {
+    await storage.saveReminders(_reminders);
+    await notifications.syncReminders(
+      _reminders,
+      enabled: _reminderAlerts,
+      isArabic: _isArabic,
+    );
+    notifyListeners();
+  }
+
+  // BLE Actions
+  Future<void> startBleScan() async {
+    await [
+      Permission.bluetoothScan,
+      Permission.bluetoothConnect,
+      Permission.locationWhenInUse,
+    ].request();
+    _isScanning = true;
+    notifyListeners();
+    await ble.startScan();
+    Future.delayed(const Duration(seconds: 8), () {
+      _isScanning = false;
+      notifyListeners();
+    });
+  }
+
+  Future<bool> connectToDevice(BluetoothDevice device) async {
+    _simTimer?.cancel();
+    final ok = await ble.connect(device);
+    if (!ok && _simulatorMode) {
+      _connectionState = WatchConnectionState.simulator;
+      _startSimulatorIfNeeded();
+    }
+    notifyListeners();
+    return ok;
+  }
+
+  Future<void> disconnectWatch() async {
+    await ble.disconnect();
+    _connectionState = _simulatorMode
+        ? WatchConnectionState.simulator
+        : WatchConnectionState.disconnected;
+    if (_simulatorMode) _startSimulatorIfNeeded();
+    notifyListeners();
+  }
+
+  Future<bool> testWatchVibration() => ble.sendVibrateCommand(pattern: 'TEST');
+
+  // Voice & AI Assistant
+  Future<void> _configureTts() async {
+    try {
+      await _tts.setLanguage(_isArabic ? 'ar' : 'en-US');
+      await _tts.setSpeechRate(0.5);
+      await _tts.setPitch(1.0);
+      _tts.setCompletionHandler(() {
+        if (_voiceState == NeroVoiceState.speaking) {
+          _voiceState = NeroVoiceState.idle;
+          notifyListeners();
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<String?> toggleVoiceListening() async {
+    if (_voiceState == NeroVoiceState.listening) {
+      await _stt.stop();
+      _voiceState = NeroVoiceState.idle;
+      final spoken = _liveTranscript.trim();
+      _liveTranscript = '';
+      notifyListeners();
+      if (spoken.isNotEmpty) {
+        await sendPrompt(spoken);
+      }
+      return null;
+    }
+
+    if (_voiceState == NeroVoiceState.speaking) {
+      await _tts.stop();
+      _voiceState = NeroVoiceState.idle;
+      notifyListeners();
+      return null;
+    }
+
+    final micStatus = await Permission.microphone.request();
+    if (!micStatus.isGranted) {
+      return s.micPermissionDenied;
+    }
+
+    try {
+      if (!_sttInitialized) {
+        _sttInitialized = await _stt.initialize(
+          onStatus: (status) {
+            if (status == 'done' || status == 'notListening') {
+              if (_voiceState == NeroVoiceState.listening) {
+                final spoken = _liveTranscript.trim();
+                _liveTranscript = '';
+                _voiceState = NeroVoiceState.idle;
+                notifyListeners();
+                if (spoken.isNotEmpty) {
+                  sendPrompt(spoken);
+                }
+              }
+            }
+          },
+          onError: (_) {
+            _voiceState = NeroVoiceState.idle;
+            _liveTranscript = '';
+            notifyListeners();
+          },
+        );
+      }
+    } catch (_) {
+      _sttInitialized = false;
+    }
+
+    if (!_sttInitialized) {
+      return s.speechUnavailable;
+    }
+
+    _liveTranscript = '';
+    _voiceState = NeroVoiceState.listening;
+    notifyListeners();
+
+    await _stt.listen(
+      localeId: _isArabic ? 'ar_EG' : 'en_US',
+      onResult: (result) {
+        _liveTranscript = result.recognizedWords;
+        notifyListeners();
+      },
+    );
+    return null;
+  }
+
+  Future<void> sendPrompt(String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return;
+
+    _messages.add(ChatMessage(
+      id: '${DateTime.now().microsecondsSinceEpoch}_u',
+      text: trimmed,
+      isUser: true,
+      timestamp: DateTime.now(),
+    ));
+    _voiceState = NeroVoiceState.thinking;
+    notifyListeners();
+
+    final result = await ai.ask(
+      prompt: trimmed,
+      apiKey: _geminiApiKey,
+      isArabic: _isArabic,
+      metrics: _metrics,
+      reminders: _reminders,
+    );
+
+    if (result.newReminder != null) {
+      await addReminder(result.newReminder!);
+      if (_watchVibration) {
+        ble.sendVibrateCommand(pattern: 'NOTIFY');
+      }
+    }
+
+    _messages.add(ChatMessage(
+      id: '${DateTime.now().microsecondsSinceEpoch}_a',
+      text: result.reply,
+      isUser: false,
+      timestamp: DateTime.now(),
+    ));
+
+    if (_readAloud) {
+      _voiceState = NeroVoiceState.speaking;
+      notifyListeners();
+      try {
+        await _tts.speak(result.reply);
+      } catch (_) {
+        _voiceState = NeroVoiceState.idle;
+        notifyListeners();
+      }
+    } else {
+      _voiceState = NeroVoiceState.idle;
+      notifyListeners();
+    }
+  }
+
+  void clearMessages() {
+    _messages.clear();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _simTimer?.cancel();
+    _minuteTimer?.cancel();
+    _stt.stop();
+    _tts.stop();
+    ble.dispose();
+    super.dispose();
+  }
+}
