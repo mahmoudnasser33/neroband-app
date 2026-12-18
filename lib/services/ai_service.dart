@@ -5,16 +5,19 @@ import '../l10n/app_strings.dart';
 import '../models/chat_message.dart';
 import '../models/health_metrics.dart';
 import '../models/reminder_item.dart';
+import 'device_action_service.dart';
 
 class AiActionResult {
   final String reply;
   final ReminderItem? newReminder;
+  final DeviceActionCommand? deviceAction;
   final List<ChatSource> sources;
   final bool isError;
 
   const AiActionResult({
     required this.reply,
     this.newReminder,
+    this.deviceAction,
     this.sources = const [],
     this.isError = false,
   });
@@ -25,6 +28,7 @@ class AiActionResult {
 /// API keys never fail with 404 when Google rotates model IDs.
 class AiService {
   static const _actionMarker = 'ADD_REMINDER:';
+  static const _deviceMarker = 'DEVICE_ACTION:';
 
   String? _cachedKey;
   List<String> _discoveredModels = [];
@@ -255,7 +259,10 @@ ${remSummary.isEmpty ? 'None' : remSummary}
 
 If the user explicitly asks to add/schedule a reminder or alarm, append a single line at the very end in this exact format:
 ADD_REMINDER:{"title":"<title>","hour":<0-23>,"minute":<0-59>,"repeatDaily":<true|false>,"category":"<alarm|work|water|walk|medicine>"}
-Otherwise do not include ADD_REMINDER.
+
+You can ALSO control the user's Android phone like Siri! If the user asks to open an app, call someone or a number, send a WhatsApp message, turn on/off the flashlight, open the camera, search YouTube or Google, open Maps, or open phone Settings, confirm briefly in your reply and append a single line at the very end in this exact format:
+DEVICE_ACTION:{"action":"<open_app|call|whatsapp|flashlight_on|flashlight_off|camera|youtube|google|maps|settings>","target":"<app name, contact/phone, place, or query>","text":"<optional whatsapp message>"}
+Only include ADD_REMINDER or DEVICE_ACTION when the user explicitly requests that action.
 ''';
 
       final validHistory = history
@@ -375,10 +382,18 @@ Otherwise do not include ADD_REMINDER.
           }
 
           final rawSoFar = fullBuffer.toString();
-          final markerIdx = rawSoFar.indexOf(_actionMarker);
-          final visible = markerIdx == -1
-              ? rawSoFar
-              : rawSoFar.substring(0, markerIdx).trimRight();
+          final m1 = rawSoFar.indexOf(_actionMarker);
+          final m2 = rawSoFar.indexOf(_deviceMarker);
+          int cut = -1;
+          if (m1 != -1 && m2 != -1) {
+            cut = m1 < m2 ? m1 : m2;
+          } else if (m1 != -1) {
+            cut = m1;
+          } else if (m2 != -1) {
+            cut = m2;
+          }
+          final visible =
+              cut == -1 ? rawSoFar : rawSoFar.substring(0, cut).trimRight();
           if (visible.isNotEmpty) {
             onChunk(visible, sourceMap.values.take(4).toList());
           }
@@ -436,35 +451,59 @@ Otherwise do not include ADD_REMINDER.
   }
 
   AiActionResult _extractAction(String rawText, List<ChatSource> sources) {
-    final idx = rawText.indexOf(_actionMarker);
-    if (idx == -1) {
-      return AiActionResult(reply: rawText.trim(), sources: sources);
+    ReminderItem? rem;
+    DeviceActionCommand? devCmd;
+
+    final remIdx = rawText.indexOf(_actionMarker);
+    final devIdx = rawText.indexOf(_deviceMarker);
+
+    int cut = rawText.length;
+    if (remIdx != -1 && remIdx < cut) cut = remIdx;
+    if (devIdx != -1 && devIdx < cut) cut = devIdx;
+    final cleanReply = rawText.substring(0, cut).trim();
+
+    if (remIdx != -1) {
+      final jsonPart =
+          rawText.substring(remIdx + _actionMarker.length).trim().split('\n').first;
+      try {
+        final map = jsonDecode(jsonPart) as Map<String, dynamic>;
+        rem = ReminderItem(
+          id: DateTime.now().millisecondsSinceEpoch % 100000,
+          title: map['title'] as String? ?? 'Reminder',
+          hour: ((map['hour'] as num?)?.toInt() ?? 9).clamp(0, 23),
+          minute: ((map['minute'] as num?)?.toInt() ?? 0).clamp(0, 59),
+          repeatDaily: map['repeatDaily'] as bool? ?? false,
+          category: ReminderCategory.values.firstWhere(
+            (c) => c.name == map['category'],
+            orElse: () => ReminderCategory.alarm,
+          ),
+          enabled: true,
+        );
+      } catch (_) {}
     }
-    final cleanReply = rawText.substring(0, idx).trim();
-    final jsonPart =
-        rawText.substring(idx + _actionMarker.length).trim().split('\n').first;
-    try {
-      final map = jsonDecode(jsonPart) as Map<String, dynamic>;
-      final rem = ReminderItem(
-        id: DateTime.now().millisecondsSinceEpoch % 100000,
-        title: map['title'] as String? ?? 'Reminder',
-        hour: ((map['hour'] as num?)?.toInt() ?? 9).clamp(0, 23),
-        minute: ((map['minute'] as num?)?.toInt() ?? 0).clamp(0, 59),
-        repeatDaily: map['repeatDaily'] as bool? ?? false,
-        category: ReminderCategory.values.firstWhere(
-          (c) => c.name == map['category'],
-          orElse: () => ReminderCategory.alarm,
-        ),
-        enabled: true,
-      );
-      return AiActionResult(
-        reply: cleanReply,
-        newReminder: rem,
-        sources: sources,
-      );
-    } catch (_) {
-      return AiActionResult(reply: cleanReply, sources: sources);
+
+    if (devIdx != -1) {
+      final jsonPart =
+          rawText.substring(devIdx + _deviceMarker.length).trim().split('\n').first;
+      try {
+        final map = jsonDecode(jsonPart) as Map<String, dynamic>;
+        final act = (map['action'] ?? '').toString().trim();
+        if (act.isNotEmpty) {
+          devCmd = DeviceActionCommand(
+            action: act,
+            target: (map['target'] ?? '').toString().trim(),
+            text: (map['text'] ?? '').toString().trim(),
+          );
+        }
+      } catch (_) {}
     }
+
+    return AiActionResult(
+      reply: cleanReply,
+      newReminder: rem,
+      deviceAction: devCmd,
+      sources: sources,
+    );
   }
 
   String _shortDomain(String url) {

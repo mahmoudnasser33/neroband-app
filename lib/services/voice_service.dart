@@ -207,16 +207,43 @@ class VoiceService {
     return null;
   }
 
-  /// Prepends a standard 44-byte RIFF/WAV header to raw linear PCM bytes.
+  /// Cleans PCM edges (10ms fade-in, 35ms fade-out) and appends 180ms of pure
+  /// silence before prepending a 44-byte RIFF/WAV header so Android MediaPlayer
+  /// finishes cleanly with zero end-of-clip crackle or pop.
   Uint8List _wrapPcmAsWav(
-    Uint8List pcm, {
+    Uint8List rawPcm, {
     required int sampleRate,
     required int channels,
     required int bitsPerSample,
   }) {
+    final pcmLen = rawPcm.length - (rawPcm.length % 2);
+    final sampleCount = pcmLen ~/ 2;
+    final cleanPcm = Uint8List.fromList(rawPcm.sublist(0, pcmLen));
+    final pcmView = ByteData.view(cleanPcm.buffer);
+
+    // Smooth 10ms fade-in
+    final fadeInSamples = (sampleRate * 0.010).round().clamp(0, sampleCount ~/ 4);
+    for (int i = 0; i < fadeInSamples; i++) {
+      final gain = i / fadeInSamples;
+      final s = (pcmView.getInt16(i * 2, Endian.little) * gain).round();
+      pcmView.setInt16(i * 2, s.clamp(-32768, 32767), Endian.little);
+    }
+
+    // Smooth 35ms fade-out to exact zero (eliminates abrupt stop crackle)
+    final fadeOutSamples = (sampleRate * 0.035).round().clamp(0, sampleCount ~/ 2);
+    for (int i = 0; i < fadeOutSamples; i++) {
+      final idx = sampleCount - 1 - i;
+      final gain = i / fadeOutSamples;
+      final s = (pcmView.getInt16(idx * 2, Endian.little) * gain).round();
+      pcmView.setInt16(idx * 2, s.clamp(-32768, 32767), Endian.little);
+    }
+
+    // Append 180ms trailing digital silence (zeros)
+    final silenceBytes = (sampleRate * 0.180).round() * 2;
+    final dataSize = pcmLen + silenceBytes;
+
     final byteRate = sampleRate * channels * (bitsPerSample ~/ 8);
     final blockAlign = channels * (bitsPerSample ~/ 8);
-    final dataSize = pcm.length;
     final header = ByteData(44);
 
     void writeAscii(int offset, String s) {
@@ -239,9 +266,9 @@ class VoiceService {
     writeAscii(36, 'data');
     header.setUint32(40, dataSize, Endian.little);
 
-    final out = Uint8List(44 + dataSize);
+    final out = Uint8List(44 + dataSize); // zero-initialized (trailing silence)
     out.setRange(0, 44, header.buffer.asUint8List());
-    out.setRange(44, 44 + dataSize, pcm);
+    out.setRange(44, 44 + pcmLen, cleanPcm);
     return out;
   }
 

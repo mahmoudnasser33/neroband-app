@@ -15,12 +15,17 @@ PERMISSIONS_BLOCK = """
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 """
 
 QUERIES_EXTRA = """
@@ -144,6 +149,15 @@ def copy_launcher_icons() -> None:
     print(f"[OK] Installed {count} custom NeroBand launcher icons")
 
 
+def install_main_activity() -> None:
+    src = ROOT / "scripts" / "MainActivity.kt"
+    dst = ROOT / "android" / "app" / "src" / "main" / "kotlin" / "com" / "neroband" / "neroband_app" / "MainActivity.kt"
+    if src.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        print("[OK] Installed native MainActivity.kt with device action channel")
+
+
 if __name__ == "__main__":
     patch_manifest()
     if GRADLE_KTS.exists():
@@ -153,3 +167,4 @@ if __name__ == "__main__":
     else:
         raise FileNotFoundError("Neither build.gradle.kts nor build.gradle found.")
     copy_launcher_icons()
+    install_main_activity()

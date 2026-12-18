@@ -11,6 +11,7 @@ import '../models/health_metrics.dart';
 import '../models/reminder_item.dart';
 import '../services/ai_service.dart';
 import '../services/ble_watch_service.dart';
+import '../services/device_action_service.dart';
 import '../services/notification_service.dart';
 import '../services/storage_service.dart';
 import '../services/voice_service.dart';
@@ -24,6 +25,7 @@ class AppController extends ChangeNotifier {
   final BleWatchService ble;
   final AiService ai;
   final VoiceService voice;
+  final DeviceActionService deviceActions;
 
   final SpeechToText _stt = SpeechToText();
   final Random _rng = Random();
@@ -53,8 +55,10 @@ class AppController extends ChangeNotifier {
 
   Timer? _simTimer;
   Timer? _minuteTimer;
+  Timer? _voiceFinishTimer;
   String _lastFiredMinuteKey = '';
   bool _sttInitialized = false;
+  bool _submittedCurrentSpeech = false;
 
   AppController({
     required this.storage,
@@ -62,6 +66,7 @@ class AppController extends ChangeNotifier {
     required this.ble,
     required this.ai,
     required this.voice,
+    required this.deviceActions,
   });
 
   // Getters
@@ -131,26 +136,35 @@ class AppController extends ChangeNotifier {
   Future<bool> _initStt() {
     return _stt.initialize(
       onStatus: (status) {
-        if (status == 'done' || status == 'notListening') {
-          if (_voiceState == NeroVoiceState.listening) {
-            final spoken = _liveTranscript.trim();
-            _liveTranscript = '';
-            soundLevelNotifier.value = 0.0;
-            _voiceState = NeroVoiceState.idle;
-            notifyListeners();
-            if (spoken.isNotEmpty) {
-              sendPrompt(spoken);
-            }
-          }
+        // Wait briefly on 'done' so trailing finalResult words arrive first.
+        if (status == 'done' && _voiceState == NeroVoiceState.listening) {
+          _scheduleVoiceSubmit(delayMs: 420);
         }
       },
       onError: (_) {
-        _voiceState = NeroVoiceState.idle;
-        _liveTranscript = '';
-        soundLevelNotifier.value = 0.0;
-        notifyListeners();
+        if (_voiceState == NeroVoiceState.listening) {
+          _scheduleVoiceSubmit(delayMs: 250);
+        }
       },
     );
+  }
+
+  void _scheduleVoiceSubmit({int delayMs = 350}) {
+    _voiceFinishTimer?.cancel();
+    _voiceFinishTimer = Timer(Duration(milliseconds: delayMs), () {
+      if (_submittedCurrentSpeech || _voiceState != NeroVoiceState.listening) {
+        return;
+      }
+      _submittedCurrentSpeech = true;
+      final spoken = _liveTranscript.trim();
+      _liveTranscript = '';
+      soundLevelNotifier.value = 0.0;
+      _voiceState = NeroVoiceState.idle;
+      notifyListeners();
+      if (spoken.isNotEmpty) {
+        sendPrompt(spoken);
+      }
+    });
   }
 
   void _bindBleStreams() {
@@ -447,6 +461,8 @@ class AppController extends ChangeNotifier {
 
   Future<String?> toggleVoiceListening() async {
     if (_voiceState == NeroVoiceState.listening) {
+      _voiceFinishTimer?.cancel();
+      _submittedCurrentSpeech = true;
       await _stt.stop();
       _voiceState = NeroVoiceState.idle;
       soundLevelNotifier.value = 0.0;
@@ -483,6 +499,8 @@ class AppController extends ChangeNotifier {
       return s.speechUnavailable;
     }
 
+    _voiceFinishTimer?.cancel();
+    _submittedCurrentSpeech = false;
     _liveTranscript = '';
     soundLevelNotifier.value = 0.0;
     _voiceState = NeroVoiceState.listening;
@@ -490,21 +508,24 @@ class AppController extends ChangeNotifier {
 
     await _stt.listen(
       localeId: _isArabic ? 'ar_EG' : 'en_US',
-      listenFor: const Duration(seconds: 30),
-      pauseFor: const Duration(milliseconds: 1400),
+      listenFor: const Duration(seconds: 60),
+      pauseFor: const Duration(seconds: 4),
       listenOptions: SpeechListenOptions(
         partialResults: true,
-        cancelOnError: true,
+        cancelOnError: false,
         listenMode: ListenMode.dictation,
       ),
       onSoundLevelChange: (level) {
-        // Update only the orb's ValueNotifier (zero full-app rebuilds!)
         soundLevelNotifier.value = ((level + 2.0) / 12.0).clamp(0.0, 1.0);
       },
       onResult: (result) {
-        if (result.recognizedWords != _liveTranscript) {
+        if (result.recognizedWords.isNotEmpty &&
+            result.recognizedWords != _liveTranscript) {
           _liveTranscript = result.recognizedWords;
           notifyListeners();
+        }
+        if (result.finalResult && _liveTranscript.trim().isNotEmpty) {
+          _scheduleVoiceSubmit(delayMs: 250);
         }
       },
     );
@@ -563,6 +584,10 @@ class AppController extends ChangeNotifier {
       }
     }
 
+    if (result.deviceAction != null) {
+      unawaited(deviceActions.execute(result.deviceAction!));
+    }
+
     if (aiIndex >= 0 && aiIndex < _messages.length) {
       _messages[aiIndex] = _messages[aiIndex].copyWith(
         text: result.reply,
@@ -597,6 +622,7 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _simTimer?.cancel();
     _minuteTimer?.cancel();
+    _voiceFinishTimer?.cancel();
     _stt.stop();
     soundLevelNotifier.dispose();
     voice.dispose();

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'screens/splash_screen.dart';
 import 'services/ai_service.dart';
 import 'services/ble_watch_service.dart';
+import 'services/device_action_service.dart';
 import 'services/notification_service.dart';
 import 'services/storage_service.dart';
 import 'services/voice_service.dart';
@@ -20,6 +21,7 @@ Future<void> main() async {
     ble: BleWatchService(),
     ai: AiService(),
     voice: VoiceService(),
+    deviceActions: DeviceActionService(),
   );
   await controller.init();
 
