@@ -28,6 +28,8 @@ class AiService {
 
   String? _cachedKey;
   List<String> _discoveredModels = [];
+  String? _workingModel;
+  bool _searchSupported = true;
 
   /// Pre-discovers active Gemini models in the background during app startup.
   Future<void> warmUp(String apiKey) async {
@@ -58,32 +60,18 @@ class AiService {
     }
 
     final models = await _resolveChatModels(key);
+    // Put previously confirmed working model first for instant zero-retry replies.
+    final ordered = <String>[
+      if (_workingModel != null) _workingModel!,
+      ...models.where((m) => m != _workingModel),
+    ];
+
     _StreamOutcome lastOutcome = const _StreamOutcome(ok: false, statusCode: 0);
 
-    for (final modelId in models.take(3)) {
-      // 1. Try fast streaming with Google Search grounding
-      final withSearch = await _streamGemini(
-        modelId: modelId,
-        prompt: prompt,
-        apiKey: key,
-        isArabic: isArabic,
-        metrics: metrics,
-        reminders: reminders,
-        history: history,
-        useSearch: true,
-        useThinkingConfig: true,
-        onChunk: onChunk,
-      );
-      if (withSearch.ok) return withSearch.result!;
-      lastOutcome = withSearch;
-
-      // If 404, try next discovered model immediately
-      if (withSearch.statusCode == 404) continue;
-
-      // If 400 (e.g., thinkingConfig or google_search not supported on this model),
-      // retry cleanly without optional fields
-      if (withSearch.statusCode == 400) {
-        final plain = await _streamGemini(
+    for (final modelId in ordered.take(8)) {
+      // 1. Try with Google Search grounding if not previously rate-limited/rejected
+      if (_searchSupported) {
+        final withSearch = await _streamGemini(
           modelId: modelId,
           prompt: prompt,
           apiKey: key,
@@ -91,19 +79,47 @@ class AiService {
           metrics: metrics,
           reminders: reminders,
           history: history,
-          useSearch: false,
-          useThinkingConfig: false,
+          useSearch: true,
+          useThinkingConfig: true,
           onChunk: onChunk,
         );
-        if (plain.ok) return plain.result!;
-        lastOutcome = plain;
-        if (plain.statusCode == 404) continue;
+        if (withSearch.ok) {
+          _workingModel = modelId;
+          return withSearch.result!;
+        }
+        lastOutcome = withSearch;
+        if (withSearch.statusCode == 401 || withSearch.statusCode == 403) {
+          break;
+        }
+        if (withSearch.statusCode == 404) continue;
       }
 
-      // Stop retrying on auth errors or rate limits
-      if (lastOutcome.statusCode == 401 ||
-          lastOutcome.statusCode == 403 ||
-          lastOutcome.statusCode == 429) {
+      // 2. Retry same model WITHOUT google_search & thinkingConfig
+      // (Free-tier keys often allow standard chat even when google_search returns 400 or 429)
+      final plain = await _streamGemini(
+        modelId: modelId,
+        prompt: prompt,
+        apiKey: key,
+        isArabic: isArabic,
+        metrics: metrics,
+        reminders: reminders,
+        history: history,
+        useSearch: false,
+        useThinkingConfig: false,
+        onChunk: onChunk,
+      );
+      if (plain.ok) {
+        _workingModel = modelId;
+        // Disable search tool for this session if search failed while plain chat worked
+        if (lastOutcome.statusCode == 429 || lastOutcome.statusCode == 400) {
+          _searchSupported = false;
+        }
+        return plain.result!;
+      }
+      lastOutcome = plain;
+
+      // Stop immediately only on invalid API key; on 404/429 try next free-tier model!
+      if (plain.statusCode == 401 || plain.statusCode == 403) {
         break;
       }
     }
@@ -116,6 +132,10 @@ class AiService {
   Future<List<String>> _resolveChatModels(String apiKey) async {
     if (_cachedKey == apiKey && _discoveredModels.isNotEmpty) {
       return _discoveredModels;
+    }
+    if (_cachedKey != apiKey) {
+      _workingModel = null;
+      _searchSupported = true;
     }
 
     try {
@@ -177,20 +197,20 @@ class AiService {
   int _scoreModel(String id) {
     final l = id.toLowerCase();
     int score = 0;
-    // Prefer flash models for speed
-    if (l.contains('flash')) score += 200;
-    // Prefer standard flash slightly over flash-lite for richer answers
-    if (l.contains('flash') && !l.contains('lite')) score += 30;
-    // Prefer newer major/minor versions
+    // Prefer flash & flash-lite models (fastest + highest free-tier quota)
+    if (l.contains('flash')) score += 300;
+    if (l.contains('flash-lite') || l.contains('lite')) score += 40;
+    // Avoid experimental/pro models that often have 0 free-tier quota
+    if (l.contains('pro')) score -= 120;
+    if (l.contains('exp')) score -= 80;
+    // Prefer newer versions
     final ver = RegExp(r'gemini-(\d+)(?:\.(\d+))?').firstMatch(l);
     if (ver != null) {
       final major = int.tryParse(ver.group(1) ?? '0') ?? 0;
       final minor = int.tryParse(ver.group(2) ?? '0') ?? 0;
-      score += major * 100 + minor * 10;
+      score += major * 60 + minor * 8;
     }
-    // Prefer stable over preview/exp
-    if (!l.contains('preview') && !l.contains('exp')) score += 20;
-    // Slight penalty for dated snapshots when clean alias exists
+    if (!l.contains('preview')) score += 25;
     if (RegExp(r'-\d{2}-\d{2,4}').hasMatch(l)) score -= 5;
     return score;
   }
