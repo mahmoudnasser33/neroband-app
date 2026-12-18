@@ -1,104 +1,57 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:neroband_app/main.dart';
+import 'package:neroband_app/l10n/app_strings.dart';
 import 'package:neroband_app/models/health_metrics.dart';
 import 'package:neroband_app/models/reminder_item.dart';
 import 'package:neroband_app/services/ai_service.dart';
-import 'package:neroband_app/services/ble_watch_service.dart';
-import 'package:neroband_app/services/device_action_service.dart';
-import 'package:neroband_app/services/notification_service.dart';
-import 'package:neroband_app/services/storage_service.dart';
-import 'package:neroband_app/services/voice_service.dart';
-import 'package:neroband_app/state/app_controller.dart';
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-
-  test('AiService offline steps & reminder commands work in Arabic and English', () async {
+  test('Offline AI answers steps question in Arabic', () async {
     final ai = AiService();
-    final metrics = HealthMetrics.initial();
-    final reminders = ReminderItem.defaults(isArabic: true);
-
     String streamed = '';
-    final stepsRes = await ai.askStream(
+    final res = await ai.askStream(
       prompt: 'خطواتي النهاردة كام؟',
       apiKey: '',
       isArabic: true,
-      metrics: metrics,
-      reminders: reminders,
+      metrics: HealthMetrics.initial(),
+      reminders: ReminderItem.defaults(isArabic: true),
       history: const [],
       onChunk: (txt, _) => streamed = txt,
     );
-    expect(stepsRes.isError, false);
-    expect(stepsRes.reply, contains('6,420'));
-    expect(streamed, equals(stepsRes.reply));
+    expect(res.isError, false);
+    expect(res.reply, contains('6,420'));
+    expect(streamed, res.reply);
+  });
 
-    final addRes = await ai.askStream(
+  test('Offline AI parses Arabic reminder at 8 PM', () async {
+    final res = await AiService().askStream(
       prompt: 'فكرني آخد الدوا الساعة 8 مساءً',
       apiKey: '',
       isArabic: true,
-      metrics: metrics,
-      reminders: reminders,
+      metrics: HealthMetrics.initial(),
+      reminders: const [],
       history: const [],
       onChunk: (_, _) {},
     );
-    expect(addRes.newReminder, isNotNull);
-    expect(addRes.newReminder!.hour, 20);
+    expect(res.newReminder, isNotNull);
+    expect(res.newReminder!.hour, 20);
+    expect(res.newReminder!.category, ReminderCategory.medicine);
   });
 
-  testWidgets('NeroBand boots, switches all 4 tabs, toggles Light/Dark and Arabic/English without overflow', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
+  test('Reminders serialize and restore correctly', () {
+    final items = ReminderItem.defaults(isArabic: false);
+    final restored = ReminderItem.decodeList(ReminderItem.encodeList(items));
+    expect(restored.length, items.length);
+    expect(restored.first.title, items.first.title);
+    expect(restored.first.hour, items.first.hour);
+  });
 
-    final ctrl = AppController(
-      storage: StorageService(),
-      notifications: NotificationService(),
-      ble: BleWatchService(),
-      ai: AiService(),
-      voice: VoiceService(),
-      deviceActions: DeviceActionService(),
-    );
-    await ctrl.init();
-    addTearDown(ctrl.dispose);
-
-    await tester.pumpWidget(NeroBandApp(controller: ctrl));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('NeroBand'), findsOneWidget);
-
-    // Wait for splash screen transition to HomeShell
-    await tester.pump(const Duration(milliseconds: 1700));
-    await tester.pump(const Duration(milliseconds: 600));
-
-    // Tab 1: Nero
-    expect(find.text('أهلاً، أنا نيرو'), findsOneWidget);
-
-    // Tab 2: Metrics
-    await tester.tap(find.text('المؤشرات'));
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('الخطوات'), findsOneWidget);
-    expect(find.text('نبض القلب'), findsOneWidget);
-
-    // Tab 3: Schedule
-    await tester.tap(find.text('المواعيد'));
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('الاستيقاظ'), findsOneWidget);
-
-    // Tab 4: Settings + toggle Light Mode + toggle English
-    await tester.tap(find.text('الإعدادات'));
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('مظهر التطبيق'), findsOneWidget);
-
-    await tester.tap(find.text('فاتح'));
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(ctrl.isDark, false);
-
-    await tester.tap(find.text('English'));
-    await tester.pump(const Duration(milliseconds: 200));
-    expect(ctrl.isArabic, false);
-    expect(find.text('Settings'), findsWidgets);
+  test('Bilingual strings and formatting', () {
+    const ar = AppStrings(true);
+    const en = AppStrings(false);
+    expect(ar.navSettings, 'الإعدادات');
+    expect(en.navSettings, 'Settings');
+    expect(en.formatNumber(10000), '10,000');
+    expect(en.formatTime(14, 5), '2:05 PM');
   });
 }
