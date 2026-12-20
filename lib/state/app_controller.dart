@@ -558,6 +558,63 @@ class AppController extends ChangeNotifier {
 
     final aiIndex = _messages.indexWhere((m) => m.id == aiMsgId);
 
+    // Start pipelined streaming TTS right away so sentence 1 begins synthesizing
+    // the moment it finishes streaming — no waiting for the whole reply!
+    int spokenCursor = 0;
+    bool voiceSessionStarted = false;
+    if (_readAloud) {
+      await voice.beginSession();
+      voiceSessionStarted = true;
+    }
+
+    void enqueueReadySentences(String visibleText, {bool flushAll = false}) {
+      if (!_readAloud || !voiceSessionStarted) return;
+      if (spokenCursor >= visibleText.length) return;
+
+      while (spokenCursor < visibleText.length) {
+        final remaining = visibleText.substring(spokenCursor);
+        if (flushAll) {
+          final tail = remaining.trim();
+          spokenCursor = visibleText.length;
+          if (tail.isNotEmpty) {
+            _voiceState = NeroVoiceState.speaking;
+            voice.enqueueSentence(
+              sentence: tail,
+              apiKey: _geminiApiKey,
+              isArabic: _isArabic,
+              voiceName: _voiceName,
+            );
+          }
+          break;
+        }
+
+        // Look for natural sentence boundary (. ! ? ؟ or newline), or comma if long
+        final strongMatch = RegExp(r'[.!?؟\n]').firstMatch(remaining);
+        int cutAt = -1;
+        if (strongMatch != null && strongMatch.end >= 12) {
+          cutAt = strongMatch.end;
+        } else if (remaining.length >= 65) {
+          final commaMatch = RegExp(r'[،,]').firstMatch(remaining.substring(35));
+          if (commaMatch != null) {
+            cutAt = 35 + commaMatch.end;
+          }
+        }
+        if (cutAt == -1) break;
+
+        final chunk = remaining.substring(0, cutAt).trim();
+        spokenCursor += cutAt;
+        if (chunk.isNotEmpty) {
+          _voiceState = NeroVoiceState.speaking;
+          voice.enqueueSentence(
+            sentence: chunk,
+            apiKey: _geminiApiKey,
+            isArabic: _isArabic,
+            voiceName: _voiceName,
+          );
+        }
+      }
+    }
+
     final result = await ai.askStream(
       prompt: trimmed,
       apiKey: _geminiApiKey,
@@ -572,6 +629,7 @@ class AppController extends ChangeNotifier {
             sources: sources,
             isStreaming: true,
           );
+          enqueueReadySentences(partial);
           notifyListeners();
         }
       },
@@ -598,16 +656,13 @@ class AppController extends ChangeNotifier {
     }
 
     if (_readAloud && !result.isError && result.reply.isNotEmpty) {
-      _voiceState = NeroVoiceState.speaking;
+      enqueueReadySentences(result.reply, flushAll: true);
+      voice.finishSession();
       notifyListeners();
-      // Start TTS synthesis without blocking UI rendering of the completed reply.
-      unawaited(voice.speak(
-        text: result.reply,
-        apiKey: _geminiApiKey,
-        isArabic: _isArabic,
-        voiceName: _voiceName,
-      ));
     } else {
+      if (voiceSessionStarted) {
+        await voice.stop();
+      }
       _voiceState = NeroVoiceState.idle;
       notifyListeners();
     }
