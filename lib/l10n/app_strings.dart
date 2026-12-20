@@ -137,6 +137,10 @@ class AppStrings {
   String get voiceStyleLabel => isArabic ? 'نبرة صوت نيرو' : 'Nero Voice';
   String get voiceMale => isArabic ? 'شبابي (Puck)' : 'Male (Puck)';
   String get voiceFemale => isArabic ? 'ناعم (Kore)' : 'Female (Kore)';
+  String get testVoiceBtn => isArabic ? 'اختبار الصوت المصري الآن' : 'Test Natural Voice Now';
+  String get testingVoiceBtn => isArabic ? 'جاري اختبار الصوت...' : 'Testing voice...';
+  String get voiceStatusNeural => isArabic ? 'صوت طبيعي شغال' : 'Natural Neural Voice Active';
+  String get voiceStatusOffline => isArabic ? 'صوت الهاتف الاحتياطي (روبوت)' : 'Fallback Device Voice (Robotic)';
   String get simulatorModeLabel => isArabic ? 'وضع المحاكاة (Simulator Mode)' : 'Simulator Mode';
   String get simulatorModeSub => isArabic
       ? 'توليد قراءات حية للعرض بدون الساعة الفعلية'

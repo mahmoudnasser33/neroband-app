@@ -81,6 +81,11 @@ class AppController extends ChangeNotifier {
   String get elevenLabsApiKey => _elevenLabsApiKey;
   bool get hasBuiltInApiKey => storage.hasBuiltInApiKey;
   String get voiceName => _voiceName;
+  String get lastVoiceEngine => voice.lastEngine;
+  bool get lastVoiceUsedNeural => voice.lastUsedNeural;
+  String get lastVoiceDiagnostic => voice.lastDiagnostic;
+  bool _isTestingVoice = false;
+  bool get isTestingVoice => _isTestingVoice;
   int get hrThreshold => _hrThreshold;
   int get currentTab => _currentTab;
   DateTime get selectedDate => _selectedDate;
@@ -339,6 +344,7 @@ class AppController extends ChangeNotifier {
   Future<void> setGeminiApiKey(String key) async {
     _geminiApiKey = key.trim();
     await storage.setGeminiApiKey(_geminiApiKey);
+    voice.clearCooldowns();
     if (_geminiApiKey.isNotEmpty) {
       unawaited(ai.warmUp(_geminiApiKey));
       unawaited(voice.warmUp(_geminiApiKey));
@@ -349,7 +355,34 @@ class AppController extends ChangeNotifier {
   Future<void> setElevenLabsApiKey(String key) async {
     _elevenLabsApiKey = key.trim();
     await storage.setElevenLabsApiKey(_elevenLabsApiKey);
+    voice.clearCooldowns();
     notifyListeners();
+  }
+
+  Future<void> testEgyptianVoice() async {
+    _isTestingVoice = true;
+    notifyListeners();
+    final sample = _isArabic
+        ? 'أهلاً يا صاحبي! أنا نيرو، دلوقتي بتكلم معاك بصوت طبيعي وبلهجة مصرية مظبوطة.'
+        : 'Hey there! I am Nero, speaking with a clear natural voice right now.';
+    voice.setHandlers(
+      onAudioStarted: () {
+        _isTestingVoice = false;
+        notifyListeners();
+      },
+      onComplete: () {
+        _isTestingVoice = false;
+        notifyListeners();
+      },
+      onStatusChanged: notifyListeners,
+    );
+    await voice.speak(
+      text: sample,
+      apiKey: _geminiApiKey,
+      elevenLabsApiKey: _elevenLabsApiKey,
+      isArabic: _isArabic,
+      voiceName: _voiceName,
+    );
   }
 
   Future<void> setVoiceName(String name) async {
@@ -472,6 +505,7 @@ class AppController extends ChangeNotifier {
           notifyListeners();
         }
       },
+      onStatusChanged: notifyListeners,
     );
     await voice.configureOffline(isArabic: _isArabic);
   }

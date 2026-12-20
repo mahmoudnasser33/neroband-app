@@ -50,11 +50,16 @@ class VoiceService {
 
   void Function()? _onComplete;
   void Function()? _onAudioStarted;
-  bool _offlineConfigured = false;
+  void Function()? _onStatusChanged;
+  bool? _offlineConfiguredArabic;
   String? _cachedKey;
   List<String> _ttsModels = [];
   String? _workingTtsModel;
-  DateTime? _geminiTtsCooldownUntil;
+  final Map<String, DateTime> _modelCooldownUntil = {};
+
+  String lastEngine = '';
+  bool lastUsedNeural = false;
+  String lastDiagnostic = '';
 
   int _sessionId = 0;
   int _clipSeq = 0;
@@ -85,9 +90,31 @@ class VoiceService {
   void setHandlers({
     required void Function() onComplete,
     void Function()? onAudioStarted,
+    void Function()? onStatusChanged,
   }) {
     _onComplete = onComplete;
     _onAudioStarted = onAudioStarted;
+    if (onStatusChanged != null) {
+      _onStatusChanged = onStatusChanged;
+    }
+  }
+
+  void clearCooldowns() {
+    _modelCooldownUntil.clear();
+    _workingTtsModel = null;
+    _cachedKey = null;
+    _ttsModels = [];
+  }
+
+  void _recordStatus({
+    required String engine,
+    required bool usedNeural,
+    required String diagnostic,
+  }) {
+    lastEngine = engine;
+    lastUsedNeural = usedNeural;
+    lastDiagnostic = diagnostic;
+    _onStatusChanged?.call();
   }
 
   void _completeActivePlay() {
@@ -104,37 +131,63 @@ class VoiceService {
     await _resolveTtsModels(key);
   }
 
+  int _scoreOfflineVoice(String name, String locale, bool isArabic) {
+    final n = name.toLowerCase();
+    final l = locale.toLowerCase();
+    if (isArabic) {
+      if (!l.startsWith('ar')) return -1;
+      int score = 20;
+      if (l.contains('eg')) score += 45;
+      if (l.contains('xa') || l.contains('sa') || l.contains('001')) score += 15;
+      if (n.contains('network') ||
+          n.contains('wavenet') ||
+          n.contains('neural') ||
+          n.contains('enhanced') ||
+          n.contains('premium')) {
+        score += 55;
+      }
+      if (n.contains('espeak') || n.contains('compact')) score -= 25;
+      return score;
+    } else {
+      if (!l.startsWith('en')) return -1;
+      int score = 20;
+      if (l.contains('us')) score += 20;
+      if (n.contains('network') ||
+          n.contains('wavenet') ||
+          n.contains('neural') ||
+          n.contains('enhanced') ||
+          n.contains('premium')) {
+        score += 50;
+      }
+      return score;
+    }
+  }
+
   Future<void> configureOffline({required bool isArabic}) async {
     try {
       await _offlineTts.setLanguage(isArabic ? 'ar-EG' : 'en-US');
-      await _offlineTts.setSpeechRate(0.48);
+      await _offlineTts.setSpeechRate(isArabic ? 0.46 : 0.50);
       await _offlineTts.setPitch(1.0);
 
       final rawVoices = await _offlineTts.getVoices;
       if (rawVoices is List) {
-        final targetPrefix = isArabic ? 'ar' : 'en';
         Map<String, String>? bestVoice;
+        int bestScore = -1;
         for (final entry in rawVoices) {
           if (entry is! Map) continue;
           final name = (entry['name'] ?? '').toString();
-          final locale = (entry['locale'] ?? '').toString().toLowerCase();
-          if (!locale.startsWith(targetPrefix)) continue;
-          final isEg = isArabic && locale.contains('eg');
-          final isNetwork = name.toLowerCase().contains('network') ||
-              name.toLowerCase().contains('wavenet');
-          if (bestVoice == null || isEg || isNetwork) {
-            bestVoice = {
-              'name': name,
-              'locale': (entry['locale'] ?? '').toString(),
-            };
-            if (isEg && isNetwork) break;
+          final locale = (entry['locale'] ?? '').toString();
+          final score = _scoreOfflineVoice(name, locale, isArabic);
+          if (score > bestScore) {
+            bestScore = score;
+            bestVoice = {'name': name, 'locale': locale};
           }
         }
         if (bestVoice != null) {
           await _offlineTts.setVoice(bestVoice);
         }
       }
-      _offlineConfigured = true;
+      _offlineConfiguredArabic = isArabic;
     } catch (_) {}
   }
 
@@ -262,7 +315,7 @@ class VoiceService {
     final completer = Completer<void>();
     _activePlayCompleter = completer;
     try {
-      if (!_offlineConfigured) {
+      if (_offlineConfiguredArabic != isArabic) {
         await configureOffline(isArabic: isArabic);
       }
       await _offlineTts.speak(text);
@@ -283,11 +336,28 @@ class VoiceService {
     } catch (_) {}
   }
 
+  int _rankTtsModel(String id) {
+    final lower = id.toLowerCase();
+    // Paid-only 'pro' TTS models return 429 (limit: 0) on Free Tier — always rank LAST!
+    if (lower.contains('pro')) return 10;
+    if (lower.contains('flash-lite')) return 100;
+    if (lower.contains('3.8-flash')) return 92;
+    if (lower.contains('2.5-flash')) return 88;
+    if (lower.contains('flash')) return 80;
+    return 50;
+  }
+
   Future<List<String>> _resolveTtsModels(String apiKey) async {
     if (_cachedKey == apiKey && _ttsModels.isNotEmpty) return _ttsModels;
     if (_cachedKey != apiKey) {
       _workingTtsModel = null;
+      _modelCooldownUntil.clear();
     }
+    final merged = <String>{
+      'gemini-3.8-flash-lite-tts',
+      'gemini-3.8-flash-tts',
+      'gemini-2.5-flash-preview-tts',
+    };
     try {
       final uri = Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey&pageSize=100',
@@ -296,7 +366,6 @@ class VoiceService {
       if (resp.statusCode == 200) {
         final body = jsonDecode(resp.body) as Map<String, dynamic>;
         final rawList = body['models'] as List<dynamic>? ?? [];
-        final found = <String>[];
         for (final item in rawList) {
           if (item is! Map) continue;
           final fullName = (item['name'] ?? '').toString();
@@ -304,27 +373,22 @@ class VoiceService {
               ? fullName.substring(7)
               : fullName;
           if (id.toLowerCase().contains('tts')) {
-            found.add(id);
+            merged.add(id);
           }
-        }
-        found.sort((a, b) {
-          final aLite = a.toLowerCase().contains('lite') ? 1 : 0;
-          final bLite = b.toLowerCase().contains('lite') ? 1 : 0;
-          if (aLite != bLite) return bLite.compareTo(aLite);
-          return b.compareTo(a);
-        });
-        if (found.isNotEmpty) {
-          _cachedKey = apiKey;
-          _ttsModels = found;
-          return found;
         }
       }
     } catch (_) {}
-    return const [
-      'gemini-3.8-flash-lite-tts',
-      'gemini-3.8-flash-tts',
-      'gemini-2.5-flash-preview-tts',
-    ];
+
+    final sorted = merged.toList()
+      ..sort((a, b) {
+        final diff = _rankTtsModel(b).compareTo(_rankTtsModel(a));
+        if (diff != 0) return diff;
+        return b.compareTo(a);
+      });
+
+    _cachedKey = apiKey;
+    _ttsModels = sorted;
+    return sorted;
   }
 
   Future<String?> _synthesizeElevenLabsMp3({
@@ -334,43 +398,67 @@ class VoiceService {
     required int sessionId,
     required int seq,
   }) async {
-    try {
-      // Adam (warm natural male) vs Sarah (warm natural female) on ElevenLabs Flash v2.5
-      final voiceId = voiceName == 'Kore'
-          ? 'EXAVITQu4vr4xnSDxMaL'
-          : 'pNInz6obpgDQGcFmaJgB';
-      final uri = Uri.parse(
-        'https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128',
-      );
-      final resp = await http
-          .post(
-            uri,
-            headers: {
-              'xi-api-key': elevenLabsKey,
-              'Content-Type': 'application/json',
-              'Accept': 'audio/mpeg',
-            },
-            body: jsonEncode({
-              'text': text,
-              'model_id': 'eleven_flash_v2_5',
-              'voice_settings': {
-                'stability': 0.55,
-                'similarity_boost': 0.78,
-              },
-            }),
-          )
-          .timeout(const Duration(seconds: 9));
+    // Adam (warm natural male) vs Sarah (warm natural female)
+    final voiceId = voiceName == 'Kore'
+        ? 'EXAVITQu4vr4xnSDxMaL'
+        : 'pNInz6obpgDQGcFmaJgB';
 
+    // Prefer eleven_multilingual_v2 for far more natural, authentic Arabic pronunciation;
+    // fall back to eleven_flash_v2_5 if needed.
+    String lastElErr = '';
+    for (final modelId in const ['eleven_multilingual_v2', 'eleven_flash_v2_5']) {
       if (sessionId != _sessionId) return null;
-      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) return null;
+      try {
+        final uri = Uri.parse(
+          'https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128',
+        );
+        final resp = await http
+            .post(
+              uri,
+              headers: {
+                'xi-api-key': elevenLabsKey,
+                'Content-Type': 'application/json',
+                'Accept': 'audio/mpeg',
+              },
+              body: jsonEncode({
+                'text': text,
+                'model_id': modelId,
+                'voice_settings': {
+                  'stability': 0.45,
+                  'similarity_boost': 0.78,
+                  'style': 0.30,
+                  'use_speaker_boost': true,
+                },
+              }),
+            )
+            .timeout(const Duration(seconds: 12));
 
-      final tmpDir = await getTemporaryDirectory();
-      final p = '${tmpDir.path}/neroband_el_${sessionId}_$seq.mp3';
-      await File(p).writeAsBytes(resp.bodyBytes, flush: true);
-      return p;
-    } catch (_) {
-      return null;
+        if (sessionId != _sessionId) return null;
+        if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+          final tmpDir = await getTemporaryDirectory();
+          final p = '${tmpDir.path}/neroband_el_${sessionId}_$seq.mp3';
+          await File(p).writeAsBytes(resp.bodyBytes, flush: true);
+          _recordStatus(
+            engine: 'ElevenLabs ($modelId)',
+            usedNeural: true,
+            diagnostic: 'OK',
+          );
+          return p;
+        }
+        lastElErr = 'ElevenLabs HTTP ${resp.statusCode}';
+        if (resp.statusCode == 401 || resp.statusCode == 402) break;
+      } catch (e) {
+        lastElErr = 'ElevenLabs timeout/network';
+      }
     }
+    if (lastElErr.isNotEmpty) {
+      _recordStatus(
+        engine: 'Offline TTS',
+        usedNeural: false,
+        diagnostic: lastElErr,
+      );
+    }
+    return null;
   }
 
   Future<String?> _synthesizeToAudioFile({
@@ -384,7 +472,7 @@ class VoiceService {
     final endsClean = RegExp(r'[.!?؟،]$').hasMatch(text);
     final promptText = endsClean ? text : '$text.';
 
-    // 1. Prefer ElevenLabs Flash v2.5 if configured (ultra-fast <300ms + natural Egyptian Arabic)
+    // 1. Prefer ElevenLabs Neural if configured
     if (elevenLabsApiKey.isNotEmpty) {
       final elPath = await _synthesizeElevenLabsMp3(
         text: promptText,
@@ -396,13 +484,15 @@ class VoiceService {
       if (elPath != null) return elPath;
     }
 
-    if (apiKey.isEmpty || sessionId != _sessionId) return null;
-
-    // Skip Gemini TTS immediately during active 429 cooldown (no multi-second stalls!)
-    if (_geminiTtsCooldownUntil != null &&
-        DateTime.now().isBefore(_geminiTtsCooldownUntil!)) {
+    if (apiKey.isEmpty) {
+      _recordStatus(
+        engine: 'Offline TTS',
+        usedNeural: false,
+        diagnostic: 'No API Key',
+      );
       return null;
     }
+    if (sessionId != _sessionId) return null;
 
     final models = await _resolveTtsModels(apiKey);
     if (sessionId != _sessionId) return null;
@@ -415,10 +505,18 @@ class VoiceService {
 
     final bool isArabicText = RegExp(r'[\u0600-\u06FF]').hasMatch(promptText);
     final String langCode = isArabicText ? 'ar-EG' : 'en-US';
+    final now = DateTime.now();
+    String lastReason = 'Gemini TTS unavailable';
 
-    for (final modelId in orderedModels.take(2)) {
+    for (final modelId in orderedModels.take(5)) {
+      final coolUntil = _modelCooldownUntil[modelId];
+      if (coolUntil != null && now.isBefore(coolUntil)) {
+        lastReason = 'Gemini $modelId 429 (cooldown)';
+        continue;
+      }
+
       // Pass explicit languageCode ("ar-EG" for authentic Egyptian Arabic) and pure
-      // verbatim text with NO English instruction prefix. Retry once without languageCode on 400.
+      // verbatim Egyptian text with NO English prefix. Retry once without languageCode on 400.
       for (final includeLangCode in const [true, false]) {
         if (sessionId != _sessionId) return null;
         try {
@@ -453,35 +551,82 @@ class VoiceService {
                   }
                 }),
               )
-              .timeout(const Duration(seconds: 9));
+              .timeout(const Duration(seconds: 14));
 
           if (sessionId != _sessionId) return null;
+
           if (resp.statusCode == 429) {
-            // Free-tier Gemini TTS rate/daily limit hit — set brief cooldown & stop stalling!
-            _geminiTtsCooldownUntil =
-                DateTime.now().add(const Duration(seconds: 45));
-            return null;
+            final lowerBody = resp.body.toLowerCase();
+            final isZeroLimit = lowerBody.contains('limit: 0') ||
+                lowerBody.contains('limit": 0') ||
+                lowerBody.contains('quota_limit_value": "0"');
+            // Cool down ONLY this specific model and immediately try the next model!
+            _modelCooldownUntil[modelId] = DateTime.now().add(
+              isZeroLimit
+                  ? const Duration(minutes: 10)
+                  : const Duration(seconds: 45),
+            );
+            lastReason = isZeroLimit
+                ? 'Gemini $modelId 429 (Free Tier limit: 0)'
+                : 'Gemini $modelId 429 (quota exceeded)';
+            break;
           }
           if (resp.statusCode == 400 && includeLangCode) {
             continue; // retry same model without languageCode
           }
-          if (resp.statusCode != 200) break;
+          if (resp.statusCode == 401 || resp.statusCode == 403) {
+            lastReason = 'Gemini API Key rejected (HTTP ${resp.statusCode})';
+            _recordStatus(
+              engine: 'Offline TTS',
+              usedNeural: false,
+              diagnostic: lastReason,
+            );
+            return null;
+          }
+          if (resp.statusCode != 200) {
+            lastReason = 'Gemini $modelId HTTP ${resp.statusCode}';
+            break;
+          }
 
           final body = jsonDecode(resp.body) as Map<String, dynamic>;
           final candidates = body['candidates'] as List<dynamic>?;
-          if (candidates == null || candidates.isEmpty) break;
+          if (candidates == null || candidates.isEmpty) {
+            lastReason = 'Gemini $modelId empty candidates';
+            break;
+          }
           final parts = candidates[0]['content']?['parts'] as List<dynamic>?;
-          if (parts == null || parts.isEmpty) break;
+          if (parts == null || parts.isEmpty) {
+            lastReason = 'Gemini $modelId empty parts';
+            break;
+          }
 
-          final inlineData = parts[0]['inlineData'] as Map<String, dynamic>?;
+          Map<String, dynamic>? inlineData;
+          for (final p in parts) {
+            if (p is Map && p['inlineData'] is Map) {
+              final candidateData = p['inlineData'] as Map<String, dynamic>;
+              final d = candidateData['data'] as String?;
+              if (d != null && d.isNotEmpty) {
+                inlineData = candidateData;
+                break;
+              }
+            }
+          }
           final b64 = inlineData?['data'] as String?;
           final mime = (inlineData?['mimeType'] as String? ?? '').toLowerCase();
-          if (b64 == null || b64.isEmpty) break;
+          if (b64 == null || b64.isEmpty) {
+            lastReason = 'Gemini $modelId no audio inlineData';
+            break;
+          }
 
           final rawBytes = base64Decode(b64);
           final tmpDir = await getTemporaryDirectory();
 
           _workingTtsModel = modelId;
+          _recordStatus(
+            engine: 'Gemini Neural ($modelId • $langCode)',
+            usedNeural: true,
+            diagnostic: 'OK',
+          );
 
           if (mime.contains('mpeg') || mime.contains('mp3')) {
             final p = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.mp3';
@@ -522,11 +667,18 @@ class VoiceService {
           final filePath = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.wav';
           await File(filePath).writeAsBytes(cleanWav, flush: true);
           return filePath;
-        } catch (_) {
+        } catch (e) {
+          lastReason = 'Gemini $modelId timeout/network';
           break;
         }
       }
     }
+
+    _recordStatus(
+      engine: 'Offline TTS',
+      usedNeural: false,
+      diagnostic: lastReason,
+    );
     return null;
   }
 
