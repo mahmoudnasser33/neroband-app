@@ -1,75 +1,127 @@
-# دليل مشروع التخرج — تطبيق **NeroBand**
+# دليل تشغيل مشروع **NeroBand** على الجهاز وخريطة الملفات الكاملة
 
-> ساعة ذكية (**LILYGO T-Watch / ESP32-S3**) مدعومة بتطبيق موبايل **Flutter** ومساعد ذكاء اصطناعي تفاعلي (**نيرو** — صوت وشات) باللغتين **العربية والإنجليزية** والوضعين **الداكن والفاتح**.
+> ساعة ذكية (`LILYGO T-Watch / ESP32-S3`) مدعومة بتطبيق موبايل `Flutter` وطبقة أندرويد أصلية بلغة `Kotlin` ومساعد ذكاء اصطناعي تفاعلي بالصوت والشات (`نيرو`) باللغتين العربية والإنجليزية والوضعين الداكن والفاتح.
 
 ---
 
-## 1. مخطط معمارية النظام (System Architecture)
+## أولاً: طريقة تشغيل المشروع على اللابتوب خطوة بخطوة
 
-```mermaid
-flowchart LR
-    W["LILYGO T-Watch<br/>(ESP32-S3 Sensors)"] <-->|"Bluetooth Low Energy (BLE)<br/>JSON Telemetry & Vibration"| BLE["BleWatchService<br/>(ble_watch_service.dart)"]
-    BLE --> CTRL["AppController<br/>(Central ChangeNotifier)"]
-    CTRL <--> STORE["StorageService<br/>(SharedPreferences)"]
-    CTRL --> NOTIF["NotificationService<br/>(Local Alarms & Alerts)"]
-    CTRL <--> AI["AiService<br/>(Gemini 2.5 Flash REST API<br/>+ Offline Fallback)"]
-    AI <-->|"HTTPS JSON"| GEM["Google Gemini Cloud"]
-    CTRL --> UI["4 Flutter Screens<br/>(Nero / Metrics / Schedule / Settings)"]
+الأدوات مثبتة وجاهزة على جهازك في المسارات التالية:
+- **Flutter SDK:** `C:\Users\mahmo\dev\flutter`
+- **Java JDK 21:** `C:\Users\mahmo\dev\jdk21`
+- **Android SDK:** `C:\Users\mahmo\dev\android-sdk`
+- **مجلد المشروع:** `C:\Users\mahmo\.gemini\antigravity\scratch\neroband_app`
+
+### 1. فتح المشروع في `VS Code` لعرض الكود
+1. افتح برنامج **VS Code**.
+2. من قائمة `File` اختر `Open Folder` وافتح المسار:
+   `C:\Users\mahmo\.gemini\antigravity\scratch\neroband_app`
+
+### 2. تشغيل التطبيق مباشرة على موبايلك الأندرويد بالكابل (`USB`)
+1. فعّل **خيارات المطور (`Developer Options`)** و**تصحيح أخطاء USB (`USB Debugging`)** على موبايلك ووصّله باللابتوب.
+2. افتح نافذة `PowerShell` ونفّذ الأوامر التالية بالترتيب:
+
+```powershell
+$env:JAVA_HOME = "C:\Users\mahmo\dev\jdk21"
+$env:ANDROID_HOME = "C:\Users\mahmo\dev\android-sdk"
+$env:Path = "C:\Users\mahmo\dev\flutter\bin;C:\Users\mahmo\dev\jdk21\bin;$env:Path"
+Set-Location "C:\Users\mahmo\.gemini\antigravity\scratch\neroband_app"
+
+flutter pub get
+python -B scripts/configure_android.py
+flutter run
 ```
 
+### 3. استخراج ملف تثبيت `APK` نهائي على جهازك بدون إنترنت سحابي
+```powershell
+flutter build apk --release
+```
+بعد اكتمال البناء ستجد ملف التثبيت جاهزاً في المسار:
+`build\app\outputs\flutter-apk\app-release.apk`
+
+### 4. فحص الكود للتأكد من خلوّه من الأخطاء قدام الدكتور
+```powershell
+flutter analyze --no-fatal-infos --no-fatal-warnings
+```
+
+### 5. رفع الكود على ساعة `LILYGO T-Watch (ESP32-S3)`
+1. افتح برنامج **Arduino IDE**.
+2. افتح الملف `esp32/neroband_lilygo_twatch.ino`.
+3. اختر البوردة `ESP32S3 Dev Module` أو `LilyGo T-Watch S3`، ووصّل الساعة بالكابل ثم اضغط **Upload**.
+
 ---
 
-## 2. هيكل المشروع وخريطة الأكواد للمناقشة
+## ثانياً: التنظيم الكامل لملفات المشروع ومهمة كل ملف
 
-| المجلد / الملف | الوظيفة (إيه اللي تقوله للدكتور) |
+### 1. ملفات الجذر والإعدادات والبناء السحابي
+
+| المسار | مهمة الملف بالتفصيل |
 | :--- | :--- |
-| `lib/main.dart` | نقطة بداية التطبيق؛ تهيئة `AppController`، ربط الوضع الداكن/الفاتح، وضبط اتجاه الواجهة تلقائياً (`RTL` للعربي / `LTR` للإنجليزي). |
-| `lib/theme/app_theme.dart` | تعريف نظام الألوان المخصص (`NeroColors` كـ `ThemeExtension`) للوضع الداكن والفاتح. |
-| `lib/l10n/app_strings.dart` | قاموس الترجمة الكامل (العربية والإنجليزية) وتنسيق الأرقام والتواريخ وأيام الأسبوع. |
-| `lib/models/health_metrics.dart` | نموذج بيانات القراءات الحيوية (الخطوات، الهدف، نبض القلب + منحنى التاريخ، الأكسجين، النوم، البطارية). |
-| `lib/models/reminder_item.dart` | نموذج بيانات المواعيد والمنبهات مع التحويل لـ `JSON` للحفظ الدائم. |
-| `lib/models/chat_message.dart` | نموذج رسائل المحادثة مع المساعد الذكي نيرو. |
-| `lib/services/ble_watch_service.dart` | خدمة الربط عبر البلوتوث منخفض الطاقة (`flutter_blue_plus`)؛ مسح الأجهزة، الاتصال، استقبال القراءات، وإرسال أمر الاهتزاز للساعة. |
-| `lib/services/ai_service.dart` | خدمة الذكاء الاصطناعي؛ إرسال السؤال + حالة الساعة والمواعيد إلى **Gemini 2.5 Flash REST API** وتنفيذ أمر `ADD_REMINDER` تلقائياً، مع محرك ردود محلي احتياطي يعمل بدون إنترنت. |
-| `lib/services/notification_service.dart` | خدمة الإشعارات والتنبيهات المجدولة (`flutter_local_notifications`) وتنبيهات ارتفاع النبض. |
-| `lib/services/storage_service.dart` | حفظ الإعدادات والمواعيد ومفتاح الـ API محلياً على الجهاز (`shared_preferences`). |
-| `lib/state/app_controller.dart` | العقل المركزي لإدارة الحالة (`ChangeNotifier`)؛ يربط الـ 4 شاشات مع المايك (`speech_to_text`) والصوت (`flutter_tts`) والـ BLE ووضع المحاكاة (`Simulator Mode`). |
-| `lib/widgets/neural_orb.dart` | كرة الذكاء الاصطناعي المتحركة (`CustomPainter` + `AnimationController`) بألوان سماوي وأزرق وبنفسجي وموجات صوتية تتفاعل مع الصوت. |
-| `lib/widgets/steps_ring_painter.dart` | رسم الحلقة الدائرية المتدرجة لنسبة إنجاز الخطوات. |
-| `lib/widgets/wave_chart_painter.dart` | رسم المنحنيات الموجية الناعمة (`Cubic Bezier`) للنبض والأكسجين والنوم. |
-| `lib/screens/home_shell.dart` | الإطار الرئيسي وشريط التنقل السفلي (4 تابات باستخدام `IndexedStack` للحفاظ على حالة كل شاشة). |
-| `lib/screens/nero_screen.dart` | الواجهة الأولى: المساعد الذكي نيرو (صوت + شات + اختصارات `خطواتي` و`مواعيدي`). |
-| `lib/screens/metrics_screen.dart` | الواجهة الثانية: المؤشرات الحيوية وتنبيه ارتفاع النبض. |
-| `lib/screens/schedule_screen.dart` | الواجهة الثالثة: جدول المواعيد، شريط 7 أيام حقيقي، وإضافة/تعديل/حذف المنبهات. |
-| `lib/screens/settings_screen.dart` | الواجهة الرابعة: كارت ساعة `LILYGO T-Watch` المفرّغة، تبديل المظهر واللغة، إعدادات الصوت والاهتزاز، ربط الـ BLE، والخصوصية (مفتاح Gemini + وضع المحاكاة). |
-| `assets/images/neroband_watch.png` | صورة ساعة `LILYGO T-Watch` مفرّغة بخلفية شفافة. |
-| `esp32/neroband_lilygo_twatch.ino` | كود Arduino جاهز للرفع على ساعة `LILYGO T-Watch (ESP32-S3)` لبث القراءات واستقبال أمر الاهتزاز. |
+| `pubspec.yaml` | تعريف اسم المشروع وإصداره والمكتبات الـ 11 وملفات الصور المدمجة |
+| `analysis_options.yaml` | قواعد فحص جودة ونظافة كود `Dart` عبر `flutter_lints` |
+| `README.md` | واجهة التعريف الرسمية بالمشروع على `GitHub` وهيكل المجلدات وبروتوكول الساعة |
+| `NEROBAND_GUIDE.md` | هذا الدليل العربي لتشغيل المشروع محلياً وشرح وظيفة كل ملف |
+| `.gitignore` | تحديد المجلدات المؤقتة ومخرجات البناء التي لا تُرفع على `GitHub` |
+| `.github/workflows/build_apk.yml` | خط البناء الآلي على `GitHub Actions` لفحص الكود وتشغيل الاختبارات وبناء `NeroBand.apk` |
 
----
+### 2. نقطة البداية وإدارة الحالة والألوان والترجمة (`lib/`)
 
-## 3. بروتوكول الربط مع الساعة (BLE Protocol)
+| المسار | مهمة الملف بالتفصيل |
+| :--- | :--- |
+| `lib/main.dart` | نقطة تشغيل التطبيق، تهيئة الخدمات، ضبط الثيم الداكن/الفاتح، وعكس الاتجاه `RTL` و`LTR` |
+| `lib/state/app_controller.dart` | العقل المركزي للتطبيق؛ يربط الشاشات بالمايك والصوت والبلوتوث والمحاكي والمنبهات |
+| `lib/theme/app_theme.dart` | تعريف لوحة ألوان الوضع الداكن والوضع الفاتح عبر `NeroColors` كـ `ThemeExtension` |
+| `lib/l10n/app_strings.dart` | قاموس جميع النصوص بالعربية والإنجليزية ودوال تنسيق التاريخ والوقت والأرقام |
 
-| العنصر | القيمة (UUID) | الاتجاه |
-| :--- | :--- | :--- |
-| **Device Name** | `NeroBand-Watch` | Broadcast |
-| **Service UUID** | `4fafc201-1fb5-459e-8fcc-c5c9c331914b` | Primary Service |
-| **Telemetry Characteristic** | `beb5483e-36e1-4688-b7f5-ea07361b26a8` | الساعة ← الموبايل (`Notify`) |
-| **Command Characteristic** | `beb5483e-36e1-4688-b7f5-ea07361b26a9` | الموبايل ← الساعة (`Write`) |
+### 3. نماذج البيانات (`lib/models/`)
 
-**صيغة بيانات JSON المرسلة من الساعة:**
-```json
-{"hr":76,"spo2":98,"steps":6420,"sleep":440,"bat":82}
-```
-كما يدعم التطبيق أيضاً خدمات الـ GATT القياسية:
-- Heart Rate Service (`0x180D` / `0x2A37`)
-- Battery Service (`0x180F` / `0x2A19`)
+| المسار | مهمة الملف بالتفصيل |
+| :--- | :--- |
+| `lib/models/health_metrics.dart` | نموذج القراءات الصحية: الخطوات، الهدف اليومي، النبض وسجله البياني، الأكسجين، النوم، والبطارية |
+| `lib/models/reminder_item.dart` | نموذج المواعيد والتصنيفات مع دوال التحويل من وإلى `JSON` للحفظ المحلي |
+| `lib/models/chat_message.dart` | نموذج رسائل المحادثة بين المستخدم ونيرو مع قائمة روابط المصادر `ChatSource` |
 
----
+### 4. الخدمات الأساسية (`lib/services/`)
 
-## 4. تشغيل الذكاء السحابي (Gemini API) ووضع المحاكاة يوم المناقشة
+| المسار | مهمة الملف بالتفصيل |
+| :--- | :--- |
+| `lib/services/ai_service.dart` | الاتصال بـ `Gemini API` بالبث المباشر والبحث الحي، اكتشاف الموديلات تلقائياً، استخراج أوامر المواعيد والهاتف، والرد الاحتياطي بدون إنترنت |
+| `lib/services/voice_service.dart` | توليد الصوت الطبيعي عبر `Gemini TTS` بتقنية التجهيز المتوازي، وفك ملفات `RIFF/WAV` وتنقيتها بفلتر `DSP` من التشويش |
+| `lib/services/ble_watch_service.dart` | البحث عن الساعة والاتصال بها عبر `BLE`، واستقبال قراءات `JSON` بخاصية `Notify`، وإرسال أوامر الاهتزاز بخاصية `Write` |
+| `lib/services/device_action_service.dart` | جسر `MethodChannel` في `Dart` لإرسال أوامر التحكم الصوتي في الهاتف إلى طبقة `Kotlin` |
+| `lib/services/notification_service.dart` | إعداد قنوات الإشعارات وجدولة المنبهات اليومية والفردية وإرسال تحذيرات النبض المرتفع |
+| `lib/services/storage_service.dart` | حفظ واسترجاع جميع إعدادات المستخدم والمواعيد ومفتاح الذكاء الاصطناعي محلياً في `SharedPreferences` |
 
-1. افتح التطبيق ← اذهب إلى **الإعدادات** ← اضغط على **الخصوصية**.
-2. لتفعيل الذكاء السحابي الكامل: احصل على مفتاح مجاني من `https://aistudio.google.com` وألصقه في خانة **مفتاح Gemini API** ثم اضغط **حفظ**. *(وحتى بدون مفتاح، يعمل المساعد بعقل محلي احتياطي ذكي).*
-3. **لعرض المشروع قدام اللجنة بدون الساعة أو لاختبار الطوارئ:**
-   - فعّل **وضع المحاكاة (Simulator Mode)** لتوليد قراءات حية.
-   - اضغط **تجربة تنبيه نبض مرتفع** لمشاهدة تحذير الخطر والإشعار الفوري في شاشة المؤشرات.
+### 5. شاشات التطبيق (`lib/screens/`)
+
+| المسار | مهمة الملف بالتفصيل |
+| :--- | :--- |
+| `lib/screens/splash_screen.dart` | شاشة الترحيب التفاعلية المتحركة عند فتح التطبيق والانتقال السلس للشاشة الرئيسية |
+| `lib/screens/home_shell.dart` | الإطار الرئيسي وشريط التنقل السفلي بين الواجهات الأربع مع `IndexedStack` وإخفاء الشريط أثناء فتح الكيبورد |
+| `lib/screens/nero_screen.dart` | الواجهة الأولى: المساعد الذكي نيرو بالصوت والشات، كرة الصوت التفاعلية، الاختصارات السريعة، وعرض المصادر |
+| `lib/screens/metrics_screen.dart` | الواجهة الثانية: عرض حلقة الخطوات ومنحنيات النبض والأكسجين والنوم وشريط تحذير النبض المرتفع |
+| `lib/screens/schedule_screen.dart` | الواجهة الثالثة: شريط تقويم 7 أيام، وعرض وإضافة وتعديل وحذف وتفعيل المواعيد والمنبهات |
+| `lib/screens/settings_screen.dart` | الواجهة الرابعة: بطاقة ساعة `LILYGO T-Watch`، تبديل المظهر واللغة، إعدادات الصوت والاهتزاز، ربط البلوتوث، ونافذة الخصوصية والمحاكاة |
+
+### 6. العناصر الرسومية المخصصة (`lib/widgets/`)
+
+| المسار | مهمة الملف بالتفصيل |
+| :--- | :--- |
+| `lib/widgets/neural_orb.dart` | رسم وتحريك كرة الذكاء الاصطناعي الزجاجية المتفاعلة مع مستوى صوت المايك بسرعة `60fps` |
+| `lib/widgets/steps_ring_painter.dart` | رسم الحلقة الدائرية المتدرجة لنسبة إنجاز الخطوات اليومية |
+| `lib/widgets/wave_chart_painter.dart` | رسم المنحنيات البيانية الناعمة بمعادلات `Cubic Bezier` للنبض والأكسجين والنوم |
+| `lib/widgets/neroband_logo.dart` | رسم شعار `NeroBand` المتناسق مع الهوية البصرية في أعلى التطبيق |
+| `lib/widgets/connection_badge.dart` | شارة حالة الاتصال بالساعة (متصل، وضع المحاكاة، جاري الاتصال، غير متصل) |
+
+### 7. طبقة الأندرويد الأصلية، كود الساعة، الأصول، والاختبارات
+
+| المسار | مهمة الملف بالتفصيل |
+| :--- | :--- |
+| `scripts/MainActivity.kt` | كود `Kotlin` الأصلي لتنفيذ 9 أوامر على الهاتف (فتح التطبيقات، المكالمات، واتساب، الكشاف، الكاميرا، الخرائط، البحث، الإعدادات) مع تطبيع الحروف العربية `normalizeArabic` |
+| `scripts/configure_android.py` | سكريبت `Python` يحقن الصلاحيات وتصاريح `<queries>` وإعدادات `Gradle` وينسخ `MainActivity.kt` والأيقونات داخل مجلد `android/` |
+| `android/` | مجلد مشروع الأندرويد المحلي الجاهز للتشغيل المباشر عبر `flutter run` والمحدّث بكل الصلاحيات وكود `Kotlin` |
+| `esp32/neroband_lilygo_twatch.ino` | كود `Arduino / C++` لساعة `LILYGO T-Watch (ESP32-S3)` لبث القراءات عبر `BLE` واستقبال أوامر الاهتزاز |
+| `assets/images/neroband_watch.png` | صورة ساعة `LILYGO T-Watch` مفرّغة بخلفية شفافة لبطاقة الإعدادات |
+| `assets/images/app_icon.png` | التصميم الأساسي عالي الدقة لأيقونة تطبيق `NeroBand` |
+| `assets/icons/mipmap-*/ic_launcher.png` | أيقونات التطبيق الرسمية بخمسة مقاسات قياسية لجميع كثافات شاشات أندرويد |
+| `test/neroband_test.dart` | اختبارات الوحدات الآلية الأربعة للتحقق من الذكاء الاحتياطي واستخراج المواعيد وتسلسل `JSON` والترجمة |

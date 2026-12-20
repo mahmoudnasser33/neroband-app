@@ -8,38 +8,47 @@ MANIFEST = ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
 GRADLE_KTS = ROOT / "android" / "app" / "build.gradle.kts"
 GRADLE_GROOVY = ROOT / "android" / "app" / "build.gradle"
 
-PERMISSIONS_BLOCK = """
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.CALL_PHONE" />
-    <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
-    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
-"""
+PERMISSION_ENTRIES = [
+    ('<uses-permission android:name="android.permission.INTERNET" />', "android.permission.INTERNET"),
+    ('<uses-permission android:name="android.permission.RECORD_AUDIO" />', "android.permission.RECORD_AUDIO"),
+    ('<uses-permission android:name="android.permission.VIBRATE" />', "android.permission.VIBRATE"),
+    ('<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />', "android.permission.POST_NOTIFICATIONS"),
+    ('<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />', "android.permission.RECEIVE_BOOT_COMPLETED"),
+    ('<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />', "android.permission.SCHEDULE_EXACT_ALARM"),
+    ('<uses-permission android:name="android.permission.CALL_PHONE" />', "android.permission.CALL_PHONE"),
+    ('<uses-permission android:name="android.permission.READ_CONTACTS" />', "android.permission.READ_CONTACTS"),
+    ('<uses-permission android:name="android.permission.CAMERA" />', "android.permission.CAMERA"),
+    ('<uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />', "android.permission.QUERY_ALL_PACKAGES"),
+    ('<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />', 'android.permission.BLUETOOTH"'),
+    ('<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />', "android.permission.BLUETOOTH_ADMIN"),
+    ('<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />', "android.permission.ACCESS_FINE_LOCATION"),
+    ('<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />', "android.permission.BLUETOOTH_SCAN"),
+    ('<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />', "android.permission.BLUETOOTH_CONNECT"),
+    ('<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />', "android.hardware.bluetooth_le"),
+    ('<uses-feature android:name="android.hardware.camera.flash" android:required="false" />', "android.hardware.camera.flash"),
+]
 
-QUERIES_EXTRA = """
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-"""
+QUERY_ENTRIES = [
+    (
+        "        <intent>\n"
+        '            <action android:name="android.speech.RecognitionService" />\n'
+        "        </intent>",
+        "android.speech.RecognitionService",
+    ),
+    (
+        "        <intent>\n"
+        '            <action android:name="android.intent.action.TTS_SERVICE" />\n'
+        "        </intent>",
+        "android.intent.action.TTS_SERVICE",
+    ),
+    (
+        "        <intent>\n"
+        '            <action android:name="android.intent.action.MAIN" />\n'
+        '            <category android:name="android.intent.category.LAUNCHER" />\n'
+        "        </intent>",
+        "android.intent.category.LAUNCHER",
+    ),
+]
 
 
 def patch_manifest() -> None:
@@ -48,20 +57,24 @@ def patch_manifest() -> None:
     # Set launcher app label to NeroBand
     text = re.sub(r'android:label="[^"]*"', 'android:label="NeroBand"', text, count=1)
 
-    # Inject permissions right before <application
-    if "android.permission.BLUETOOTH_SCAN" not in text:
-        text = text.replace("<application", PERMISSIONS_BLOCK.strip() + "\n    <application", 1)
+    # Inject every missing permission/feature individually right before <application
+    missing_perms = [tag for tag, token in PERMISSION_ENTRIES if token not in text]
+    if missing_perms:
+        block = "\n    ".join(missing_perms)
+        text = text.replace("<application", f"{block}\n    <application", 1)
 
-    # Inject STT/TTS queries for Android 11+
-    if "android.speech.RecognitionService" not in text:
-        if "<queries>" in text:
-            text = text.replace("<queries>", "<queries>" + QUERIES_EXTRA, 1)
-        else:
-            text = text.replace(
-                "</manifest>",
-                f"    <queries>{QUERIES_EXTRA}    </queries>\n</manifest>",
-                1,
-            )
+    # Ensure <queries> block exists and inject any missing query intent individually
+    if "<queries>" not in text:
+        text = text.replace("</manifest>", "    <queries>\n    </queries>\n</manifest>", 1)
+
+    queries_start = text.index("<queries>")
+    queries_section = text[queries_start:]
+    missing_queries = [
+        intent_xml for intent_xml, token in QUERY_ENTRIES if token not in queries_section
+    ]
+    if missing_queries:
+        q_block = "\n" + "\n".join(missing_queries)
+        text = text.replace("<queries>", "<queries>" + q_block, 1)
 
     MANIFEST.write_text(text, encoding="utf-8")
     print("[OK] Patched AndroidManifest.xml")

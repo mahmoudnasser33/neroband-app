@@ -288,10 +288,11 @@ class ScheduleScreen extends StatelessWidget {
                 20,
                 MediaQuery.of(ctx).viewInsets.bottom + 24,
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
                   Center(
                     child: Container(
                       width: 40,
@@ -450,6 +451,7 @@ class ScheduleScreen extends StatelessWidget {
                     ],
                   ),
                 ],
+                ),
               ),
             );
           },
