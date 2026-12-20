@@ -638,6 +638,7 @@ class AppController extends ChangeNotifier {
             notifyListeners();
           }
         },
+        onStatusChanged: notifyListeners,
       );
     }
 

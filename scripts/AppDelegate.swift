@@ -4,63 +4,66 @@ import Flutter
 import UIKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
     private let channelName = "com.neroband/device_actions"
 
     override func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
-        GeneratedPluginRegistrant.register(with: self)
+        return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    }
 
-        if let controller = window?.rootViewController as? FlutterViewController {
-            let channel = FlutterMethodChannel(
-                name: channelName,
-                binaryMessenger: controller.binaryMessenger
-            )
+    func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+        GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+        registerDeviceActionsChannel(messenger: engineBridge.applicationRegistrar.messenger())
+    }
 
-            channel.setMethodCallHandler { [weak self] call, result in
-                guard let self = self else {
-                    result(false)
-                    return
-                }
-                let args = call.arguments as? [String: Any] ?? [:]
+    private func registerDeviceActionsChannel(messenger: FlutterBinaryMessenger) {
+        let channel = FlutterMethodChannel(
+            name: channelName,
+            binaryMessenger: messenger
+        )
 
-                switch call.method {
-                case "openApp":
-                    let name = args["name"] as? String ?? ""
-                    self.openAppByName(name, completion: result)
-                case "call":
-                    let target = args["target"] as? String ?? ""
-                    self.callTarget(target, completion: result)
-                case "sendWhatsApp":
-                    let target = args["target"] as? String ?? ""
-                    let text = args["text"] as? String ?? ""
-                    self.openWhatsAppChat(target, text: text, completion: result)
-                case "toggleFlashlight":
-                    let on = args["on"] as? Bool ?? true
-                    result(self.setFlashlight(on))
-                case "openCamera":
-                    // iOS does not provide a public URL scheme to launch the system Camera app.
-                    result(false)
-                case "searchYouTube":
-                    let query = args["query"] as? String ?? ""
-                    self.searchYouTube(query, completion: result)
-                case "searchGoogle":
-                    let query = args["query"] as? String ?? ""
-                    self.searchGoogle(query, completion: result)
-                case "openMaps":
-                    let query = args["query"] as? String ?? ""
-                    self.openMaps(query, completion: result)
-                case "openSettings":
-                    self.openSystemSettings(completion: result)
-                default:
-                    result(FlutterMethodNotImplemented)
-                }
+        channel.setMethodCallHandler { [weak self] call, result in
+            guard let self = self else {
+                result(false)
+                return
+            }
+            let args = call.arguments as? [String: Any] ?? [:]
+
+            switch call.method {
+            case "openApp":
+                let name = args["name"] as? String ?? ""
+                self.openAppByName(name, completion: result)
+            case "call":
+                let target = args["target"] as? String ?? ""
+                self.callTarget(target, completion: result)
+            case "sendWhatsApp":
+                let target = args["target"] as? String ?? ""
+                let text = args["text"] as? String ?? ""
+                self.openWhatsAppChat(target, text: text, completion: result)
+            case "toggleFlashlight":
+                let on = args["on"] as? Bool ?? true
+                result(self.setFlashlight(on))
+            case "openCamera":
+                // iOS does not provide a public URL scheme to launch the system Camera app.
+                result(false)
+            case "searchYouTube":
+                let query = args["query"] as? String ?? ""
+                self.searchYouTube(query, completion: result)
+            case "searchGoogle":
+                let query = args["query"] as? String ?? ""
+                self.searchGoogle(query, completion: result)
+            case "openMaps":
+                let query = args["query"] as? String ?? ""
+                self.openMaps(query, completion: result)
+            case "openSettings":
+                self.openSystemSettings(completion: result)
+            default:
+                result(FlutterMethodNotImplemented)
             }
         }
-
-        return super.application(application, didFinishLaunchingWithOptions: launchOptions)
     }
 
     private func normalizeArabic(_ input: String) -> String {

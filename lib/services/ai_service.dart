@@ -301,7 +301,6 @@ Only include ADD_REMINDER or DEVICE_ACTION when the user explicitly requests tha
       final genConfig = <String, dynamic>{'temperature': 0.7};
       if (useThinkingConfig) {
         genConfig['thinkingConfig'] = {'thinkingBudget': 0};
-        genConfig['maxOutputTokens'] = 260;
       }
 
       final payload = <String, dynamic>{
@@ -575,7 +574,7 @@ Only include ADD_REMINDER or DEVICE_ACTION when the user explicitly requests tha
       final rem = (metrics.dailyGoal - metrics.steps).clamp(0, metrics.dailyGoal);
       return AiActionResult(
         reply: isArabic
-            ? 'عملت النهاردة ${metrics.steps} خطوة يعني $pct في المية من هدفك، وفاضلك $rem خطوة بس عشان توصل للـ ${metrics.dailyGoal}.'
+            ? 'عملت النهاردة ${s.formatNumber(metrics.steps)} خطوة يعني $pct في المية من هدفك، وفاضلك ${s.formatNumber(rem)} خطوة بس عشان توصل للـ ${s.formatNumber(metrics.dailyGoal)}.'
             : 'You walked ${s.formatNumber(metrics.steps)} steps today ($pct% of your goal). Only ${s.formatNumber(rem)} left!',
       );
     }

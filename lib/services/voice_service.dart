@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -34,16 +34,18 @@ class _ParsedWav {
   });
 }
 
-/// Low-latency pipelined natural speech synthesis using Gemini TTS.
+/// Low-latency natural speech synthesis using Gemini TTS (with optional ElevenLabs).
 ///
-/// Fixes walkie-talkie static ("شخشخشخ") permanently by:
-/// 1. Properly parsing RIFF/WAV containers returned by Gemini TTS and extracting
-///    ONLY the exact `data` chunk (discarding all trailing metadata/INFO blocks
-///    that otherwise play as loud static bursts!).
-/// 2. Trimming any trailing neural-TTS hiss/breath bursts (RMS + ZCR + isolated
-///    post-pause burst removal) and applying a smooth 60ms cosine fade-out.
-/// 3. Firing `onAudioStarted` the exact millisecond playback begins so voice
-///    and UI stay tightly synchronized.
+/// Fixes both walkie-talkie static ("شخشخشخ") AND mid-sentence cutoffs:
+/// 1. Parses RIFF/WAV containers returned by Gemini TTS and extracts ONLY the
+///    exact `data` chunk (discarding trailing metadata/INFO blocks).
+/// 2. Uses a non-destructive digital-silence-only trimmer (RMS < 75, no ZCR or
+///    mid-pause chopping) with generous 60ms trailing margin + gentle cosine fade
+///    so soft Arabic consonants (س، ش، ت، ك، ه) and pauses are never cut off.
+/// 3. Synthesizes normal replies as one continuous clip (splitting only >800 chars
+///    on full sentence boundaries) and retries transient 429 limits once.
+/// 4. Configures iOS AVAudioSession to route playback loudly to the speaker after
+///    speech recognition while leaving Android audio routing untouched.
 class VoiceService {
   final AudioPlayer _player = AudioPlayer();
   final FlutterTts _offlineTts = FlutterTts();
@@ -76,11 +78,17 @@ class VoiceService {
   }
 
   Future<void> _configureAudioContext() async {
+    if (kIsWeb || !Platform.isIOS) return;
     try {
       await _player.setAudioContext(
         AudioContext(
           iOS: AudioContextIOS(
-            category: AVAudioSessionCategory.playback,
+            category: AVAudioSessionCategory.playAndRecord,
+            options: const {
+              AVAudioSessionOptions.defaultToSpeaker,
+              AVAudioSessionOptions.allowBluetooth,
+              AVAudioSessionOptions.allowBluetoothA2DP,
+            },
           ),
         ),
       );
@@ -165,6 +173,17 @@ class VoiceService {
 
   Future<void> configureOffline({required bool isArabic}) async {
     try {
+      await _offlineTts.awaitSpeakCompletion(true);
+      if (!kIsWeb && Platform.isIOS) {
+        await _offlineTts.setIosAudioCategory(
+          IosTextToSpeechAudioCategory.playAndRecord,
+          [
+            IosTextToSpeechAudioCategoryOptions.defaultToSpeaker,
+            IosTextToSpeechAudioCategoryOptions.allowBluetooth,
+            IosTextToSpeechAudioCategoryOptions.allowBluetoothA2DP,
+          ],
+        );
+      }
       await _offlineTts.setLanguage(isArabic ? 'ar-EG' : 'en-US');
       await _offlineTts.setSpeechRate(isArabic ? 0.46 : 0.50);
       await _offlineTts.setPitch(1.0);
@@ -204,34 +223,82 @@ class VoiceService {
     required String voiceName,
     String elevenLabsApiKey = '',
   }) {
-    final cleaned = _cleanForSpeech(sentence);
+    final cleaned = prepareTextForSpeech(sentence);
     if (cleaned.isEmpty) return;
 
+    final chunks = _splitIntoSpeechChunks(cleaned, maxChunkLen: 800);
     final sid = _sessionId;
-    final seq = ++_clipSeq;
     final hasEleven = elevenLabsApiKey.trim().isNotEmpty;
     final hasGemini = apiKey.trim().isNotEmpty;
 
-    final Future<String?> audioFuture = (hasEleven || hasGemini)
-        ? _synthesizeToAudioFile(
-            text: cleaned,
-            apiKey: apiKey.trim(),
-            elevenLabsApiKey: elevenLabsApiKey.trim(),
-            voiceName: voiceName,
-            sessionId: sid,
-            seq: seq,
-          )
-        : Future<String?>.value(null);
+    for (final chunk in chunks) {
+      final seq = ++_clipSeq;
+      final Future<String?> audioFuture = (hasEleven || hasGemini)
+          ? _synthesizeToAudioFile(
+              text: chunk,
+              apiKey: apiKey.trim(),
+              elevenLabsApiKey: elevenLabsApiKey.trim(),
+              voiceName: voiceName,
+              sessionId: sid,
+              seq: seq,
+            )
+          : Future<String?>.value(null);
 
-    _queue.add(_QueuedClip(
-      text: cleaned,
-      isArabic: isArabic,
-      wavFileFuture: audioFuture,
-    ));
+      _queue.add(_QueuedClip(
+        text: chunk,
+        isArabic: isArabic,
+        wavFileFuture: audioFuture,
+      ));
+    }
 
     if (!_isDraining) {
       unawaited(_drainQueue(sid));
     }
+  }
+
+  List<String> _splitIntoSpeechChunks(String text, {int maxChunkLen = 800}) {
+    if (text.length <= maxChunkLen) return [text];
+
+    final parts = text.split(RegExp(r'(?<=[.!?؟\n])\s+'));
+    final chunks = <String>[];
+    final current = StringBuffer();
+
+    for (final rawPart in parts) {
+      final part = rawPart.trim();
+      if (part.isEmpty) continue;
+
+      if (current.isEmpty) {
+        if (part.length <= maxChunkLen) {
+          current.write(part);
+        } else {
+          // Single sentence longer than maxChunkLen: break cleanly on spaces.
+          int start = 0;
+          while (start < part.length) {
+            if (part.length - start <= maxChunkLen) {
+              chunks.add(part.substring(start).trim());
+              break;
+            }
+            final sliceEnd = start + maxChunkLen;
+            final lastSpace = part.lastIndexOf(' ', sliceEnd);
+            final cut = (lastSpace > start + 100) ? lastSpace : sliceEnd;
+            chunks.add(part.substring(start, cut).trim());
+            start = cut + 1;
+          }
+        }
+      } else if (current.length + 1 + part.length <= maxChunkLen) {
+        current.write(' ');
+        current.write(part);
+      } else {
+        chunks.add(current.toString().trim());
+        current.clear();
+        current.write(part);
+      }
+    }
+
+    if (current.isNotEmpty) {
+      chunks.add(current.toString().trim());
+    }
+    return chunks.where((c) => c.isNotEmpty).toList();
   }
 
   void finishSession() {
@@ -300,8 +367,11 @@ class VoiceService {
     final completer = Completer<void>();
     _activePlayCompleter = completer;
     try {
+      if (!kIsWeb && Platform.isIOS) {
+        await _configureAudioContext();
+      }
       await _player.play(DeviceFileSource(path));
-      await completer.future.timeout(const Duration(seconds: 40));
+      await completer.future.timeout(const Duration(seconds: 180));
     } catch (_) {
     } finally {
       if (_activePlayCompleter == completer) {
@@ -503,8 +573,6 @@ class VoiceService {
       ...models.where((m) => m != _workingTtsModel),
     ];
 
-    final bool isArabicText = RegExp(r'[\u0600-\u06FF]').hasMatch(promptText);
-    final String langCode = isArabicText ? 'ar-EG' : 'en-US';
     final now = DateTime.now();
     String lastReason = 'Gemini TTS unavailable';
 
@@ -515,23 +583,14 @@ class VoiceService {
         continue;
       }
 
-      // Pass explicit languageCode ("ar-EG" for authentic Egyptian Arabic) and pure
-      // verbatim Egyptian text with NO English prefix. Retry once without languageCode on 400.
-      for (final includeLangCode in const [true, false]) {
+      // Use the exact proven speechConfig from commit 8ced599 (no languageCode
+      // injected inside speechConfig) so Gemini TTS renders natural Arabic prosody.
+      for (int attempt = 0; attempt < 2; attempt++) {
         if (sessionId != _sessionId) return null;
         try {
           final uri = Uri.parse(
             'https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey',
           );
-
-          final speechConfig = <String, dynamic>{
-            'voiceConfig': {
-              'prebuiltVoiceConfig': {'voiceName': voiceName}
-            },
-          };
-          if (includeLangCode) {
-            speechConfig['languageCode'] = langCode;
-          }
 
           final resp = await http
               .post(
@@ -547,11 +606,15 @@ class VoiceService {
                   ],
                   'generationConfig': {
                     'responseModalities': ['AUDIO'],
-                    'speechConfig': speechConfig,
+                    'speechConfig': {
+                      'voiceConfig': {
+                        'prebuiltVoiceConfig': {'voiceName': voiceName}
+                      }
+                    }
                   }
                 }),
               )
-              .timeout(const Duration(seconds: 14));
+              .timeout(const Duration(seconds: 28));
 
           if (sessionId != _sessionId) return null;
 
@@ -560,19 +623,20 @@ class VoiceService {
             final isZeroLimit = lowerBody.contains('limit: 0') ||
                 lowerBody.contains('limit": 0') ||
                 lowerBody.contains('quota_limit_value": "0"');
-            // Cool down ONLY this specific model and immediately try the next model!
-            _modelCooldownUntil[modelId] = DateTime.now().add(
-              isZeroLimit
-                  ? const Duration(minutes: 10)
-                  : const Duration(seconds: 45),
-            );
-            lastReason = isZeroLimit
-                ? 'Gemini $modelId 429 (Free Tier limit: 0)'
-                : 'Gemini $modelId 429 (quota exceeded)';
+            if (isZeroLimit) {
+              _modelCooldownUntil[modelId] =
+                  DateTime.now().add(const Duration(minutes: 10));
+              lastReason = 'Gemini $modelId 429 (Free Tier limit: 0)';
+              break;
+            }
+            if (attempt == 0) {
+              await Future.delayed(const Duration(milliseconds: 1600));
+              continue;
+            }
+            _modelCooldownUntil[modelId] =
+                DateTime.now().add(const Duration(seconds: 25));
+            lastReason = 'Gemini $modelId 429 (quota exceeded)';
             break;
-          }
-          if (resp.statusCode == 400 && includeLangCode) {
-            continue; // retry same model without languageCode
           }
           if (resp.statusCode == 401 || resp.statusCode == 403) {
             lastReason = 'Gemini API Key rejected (HTTP ${resp.statusCode})';
@@ -623,7 +687,7 @@ class VoiceService {
 
           _workingTtsModel = modelId;
           _recordStatus(
-            engine: 'Gemini Neural ($modelId • $langCode)',
+            engine: 'Gemini Neural ($modelId)',
             usedNeural: true,
             diagnostic: 'OK',
           );
@@ -732,10 +796,26 @@ class VoiceService {
     );
   }
 
-  /// Strips trailing walkie-talkie static/hiss tails (including isolated static
-  /// bursts after a brief pause) using per-frame RMS + ZCR analysis, then
-  /// applies a smooth 60ms cosine fade-out + 100ms digital silence.
-  Uint8List _cleanAndWrapPcmAsWav(
+  /// Exposed for unit testing non-destructive PCM trimming & WAV wrapping.
+  static Uint8List cleanAndWrapPcmForTest(
+    Uint8List rawPcm, {
+    int sampleRate = 24000,
+    int channels = 1,
+    int bitsPerSample = 16,
+  }) {
+    return _cleanAndWrapPcmAsWav(
+      rawPcm,
+      sampleRate: sampleRate,
+      channels: channels,
+      bitsPerSample: bitsPerSample,
+    );
+  }
+
+  /// Trims ONLY true leading/trailing digital silence (RMS < 75.0) while
+  /// keeping a generous 60ms trailing margin and NEVER chopping pauses or
+  /// unvoiced Arabic consonants (س، ش، ص، ف، ث، ح، خ، ت، ك، ه).
+  /// Applies a gentle 10ms fade-in, 25ms fade-out, and 80ms silence tail.
+  static Uint8List _cleanAndWrapPcmAsWav(
     Uint8List rawPcm, {
     required int sampleRate,
     required int channels,
@@ -754,79 +834,36 @@ class VoiceService {
     final srcView = ByteData.sublistView(rawPcm, 0, pcmLen);
     final frameSamples = (sampleRate * 0.020).round(); // 20ms windows
     final frameCount = totalSamples ~/ frameSamples;
+    if (frameCount == 0) {
+      return _buildWavBuffer(rawPcm.sublist(0, pcmLen), sampleRate, channels, bitsPerSample);
+    }
 
     final frameRms = List<double>.filled(frameCount, 0.0);
-    final frameZcr = List<double>.filled(frameCount, 0.0);
-    double peakRms = 1.0;
-
     for (int f = 0; f < frameCount; f++) {
       final base = f * frameSamples;
       double sumSq = 0.0;
-      int crossings = 0;
-      int prev = srcView.getInt16(base * 2, Endian.little);
       for (int i = 0; i < frameSamples; i++) {
         final s = srcView.getInt16((base + i) * 2, Endian.little);
         sumSq += s * s;
-        if ((s >= 0 && prev < 0) || (s < 0 && prev >= 0)) {
-          crossings++;
-        }
-        prev = s;
       }
-      final rms = math.sqrt(sumSq / frameSamples);
-      frameRms[f] = rms;
-      frameZcr[f] = crossings / frameSamples;
-      if (rms > peakRms) peakRms = rms;
+      frameRms[f] = math.sqrt(sumSq / frameSamples);
     }
 
-    final quietFloor = math.max(850.0, peakRms * 0.09);
-    final hissCap = peakRms * 0.45;
-
-    bool isStaticOrSilence(int f) {
-      final rms = frameRms[f];
-      final zcr = frameZcr[f];
-      if (rms < quietFloor) return true;
-      // High-frequency walkie-talkie hiss/static has high zero-crossing rate
-      if (zcr > 0.24 && rms < hissCap) return true;
-      return false;
-    }
+    const double silenceRms = 75.0;
 
     int startFrame = 0;
-    while (startFrame < frameCount - 1 && isStaticOrSilence(startFrame)) {
+    while (startFrame < frameCount - 1 && frameRms[startFrame] < silenceRms) {
       startFrame++;
     }
     startFrame = math.max(0, startFrame - 1);
 
-    // Trim trailing static/silence frames
     int endFrame = frameCount - 1;
-    while (endFrame > startFrame && isStaticOrSilence(endFrame)) {
+    while (endFrame > startFrame && frameRms[endFrame] < silenceRms) {
       endFrame--;
     }
 
-    // Also detect & strip a disconnected short static burst at the very end
-    // (e.g., [real speech] -> [>=80ms quiet gap] -> [<480ms static burst])
-    if (endFrame - startFrame > 25) {
-      final scanBackLimit = math.max(startFrame + 10, endFrame - 24);
-      int quietRun = 0;
-      for (int f = endFrame; f >= scanBackLimit; f--) {
-        if (frameRms[f] < quietFloor * 1.15) {
-          quietRun++;
-          if (quietRun >= 4) {
-            int realEnd = f;
-            while (realEnd > startFrame && isStaticOrSilence(realEnd)) {
-              realEnd--;
-            }
-            if (realEnd > startFrame + 5) {
-              endFrame = realEnd;
-            }
-            break;
-          }
-        } else {
-          quietRun = 0;
-        }
-      }
-    }
-
-    final endSample = math.min(totalSamples, (endFrame + 2) * frameSamples);
+    // Keep +3 frames (60ms) trailing margin so final consonants stay 100% intact.
+    final endSample = math.min(totalSamples, (endFrame + 3) * frameSamples);
     final startSample = startFrame * frameSamples;
     final keptSamples = (endSample - startSample).clamp(0, totalSamples);
     if (keptSamples < 64) {
@@ -837,16 +874,16 @@ class VoiceService {
     cleanBytes.setRange(0, keptSamples * 2, rawPcm, startSample * 2);
     final view = ByteData.view(cleanBytes.buffer);
 
-    // Smooth 15ms cosine fade-in
-    final fadeIn = math.min((sampleRate * 0.015).round(), keptSamples ~/ 4);
+    // Gentle 10ms cosine fade-in
+    final fadeIn = math.min((sampleRate * 0.010).round(), keptSamples ~/ 6);
     for (int i = 0; i < fadeIn; i++) {
       final gain = 0.5 * (1.0 - math.cos(math.pi * i / fadeIn));
       final s = (view.getInt16(i * 2, Endian.little) * gain).round();
       view.setInt16(i * 2, s.clamp(-32768, 32767), Endian.little);
     }
 
-    // Smooth 60ms cosine fade-out to exact zero
-    final fadeOut = math.min((sampleRate * 0.060).round(), keptSamples ~/ 2);
+    // Gentle 25ms cosine fade-out to exact zero
+    final fadeOut = math.min((sampleRate * 0.025).round(), keptSamples ~/ 6);
     for (int i = 0; i < fadeOut; i++) {
       final idx = keptSamples - 1 - i;
       final gain = 0.5 * (1.0 - math.cos(math.pi * i / fadeOut));
@@ -857,13 +894,13 @@ class VoiceService {
     return _buildWavBuffer(cleanBytes, sampleRate, channels, bitsPerSample);
   }
 
-  Uint8List _buildWavBuffer(
+  static Uint8List _buildWavBuffer(
     Uint8List cleanPcm,
     int sampleRate,
     int channels,
     int bitsPerSample,
   ) {
-    final silenceBytes = (sampleRate * 0.100).round() * 2;
+    final silenceBytes = (sampleRate * 0.080).round() * 2;
     final dataSize = cleanPcm.length + silenceBytes;
     final byteRate = sampleRate * channels * (bitsPerSample ~/ 8);
     final blockAlign = channels * (bitsPerSample ~/ 8);
@@ -895,7 +932,10 @@ class VoiceService {
     return out;
   }
 
-  String _cleanForSpeech(String raw) {
+  /// Cleans markdown, strips Arabic tashkeel/diacritics & tatweel, converts
+  /// English health units/symbols into natural spoken Egyptian Arabic, and
+  /// avoids mid-word truncation (soft cap at 2000 chars on whitespace boundary).
+  static String prepareTextForSpeech(String raw) {
     var t = raw
         .replaceAll(RegExp(r'https?://\S+'), '')
         .replaceAll(RegExp(r'[*_`#>\[\]~|]'), '')
@@ -941,8 +981,9 @@ class VoiceService {
     }
 
     t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (t.length > 520) {
-      t = t.substring(0, 520);
+    if (t.length > 2000) {
+      final cut = t.lastIndexOf(RegExp(r'[\s.!?؟،]'), 2000);
+      t = (cut > 500 ? t.substring(0, cut) : t.substring(0, 2000)).trim();
     }
     return t;
   }

@@ -100,8 +100,40 @@ def install_app_delegate() -> None:
     if not APP_DELEGATE_SRC.exists():
         return
     APP_DELEGATE_DST.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(APP_DELEGATE_SRC, APP_DELEGATE_DST)
-    print("[OK] Installed native ios/Runner/AppDelegate.swift")
+    uses_implicit_engine = APP_DELEGATE_DST.exists() and (
+        "FlutterImplicitEngineDelegate"
+        in APP_DELEGATE_DST.read_text(encoding="utf-8")
+    )
+    src = APP_DELEGATE_SRC.read_text(encoding="utf-8")
+
+    if uses_implicit_engine:
+        APP_DELEGATE_DST.write_text(src, encoding="utf-8")
+        print("[OK] Installed UIScene/FlutterImplicitEngineDelegate AppDelegate.swift")
+    else:
+        classic = src.replace(
+            "@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {",
+            "@objc class AppDelegate: FlutterAppDelegate {",
+            1,
+        )
+        classic = re.sub(
+            r"override func application\([\s\S]*?didInitializeImplicitFlutterEngine\(_ engineBridge: FlutterImplicitEngineBridge\) \{\s*GeneratedPluginRegistrant\.register\(with: engineBridge\.pluginRegistry\)\s*registerDeviceActionsChannel\(messenger: engineBridge\.applicationRegistrar\.messenger\(\)\)\s*\}",
+            (
+                "override func application(\n"
+                "        _ application: UIApplication,\n"
+                "        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?\n"
+                "    ) -> Bool {\n"
+                "        GeneratedPluginRegistrant.register(with: self)\n"
+                "        if let controller = window?.rootViewController as? FlutterViewController {\n"
+                "            registerDeviceActionsChannel(messenger: controller.binaryMessenger)\n"
+                "        }\n"
+                "        return super.application(application, didFinishLaunchingWithOptions: launchOptions)\n"
+                "    }"
+            ),
+            classic,
+            count=1,
+        )
+        APP_DELEGATE_DST.write_text(classic, encoding="utf-8")
+        print("[OK] Installed classic FlutterAppDelegate AppDelegate.swift")
 
 
 def install_ios_icons() -> None:
