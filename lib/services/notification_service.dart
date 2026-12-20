@@ -3,7 +3,7 @@ import 'package:timezone/data/latest_all.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 import '../models/reminder_item.dart';
 
-/// Handles local Android notifications and scheduled reminders with vibration.
+/// Handles local Android & iOS notifications and scheduled reminders with vibration.
 class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
@@ -19,7 +19,15 @@ class NotificationService {
     try {
       tz.initializeTimeZones();
       const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
-      const initSettings = InitializationSettings(android: androidInit);
+      const iosInit = DarwinInitializationSettings(
+        requestAlertPermission: true,
+        requestBadgePermission: true,
+        requestSoundPermission: true,
+      );
+      const initSettings = InitializationSettings(
+        android: androidInit,
+        iOS: iosInit,
+      );
       await _plugin.initialize(initSettings);
       _initialized = true;
     } catch (_) {
@@ -46,7 +54,13 @@ class NotificationService {
         id,
         title,
         body,
-        NotificationDetails(android: androidDetails),
+        NotificationDetails(
+          android: androidDetails,
+          iOS: const DarwinNotificationDetails(
+            presentAlert: true,
+            presentSound: true,
+          ),
+        ),
       );
     } catch (_) {}
   }
@@ -78,6 +92,10 @@ class NotificationService {
             importance: Importance.high,
             priority: Priority.high,
             enableVibration: true,
+          ),
+          iOS: const DarwinNotificationDetails(
+            presentAlert: true,
+            presentSound: true,
           ),
         );
         await _plugin.zonedSchedule(
