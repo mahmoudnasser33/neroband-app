@@ -53,6 +53,7 @@ class VoiceService {
   bool _offlineConfigured = false;
   String? _cachedKey;
   List<String> _ttsModels = [];
+  String? _workingTtsModel;
 
   int _sessionId = 0;
   int _clipSeq = 0;
@@ -263,6 +264,9 @@ class VoiceService {
 
   Future<List<String>> _resolveTtsModels(String apiKey) async {
     if (_cachedKey == apiKey && _ttsModels.isNotEmpty) return _ttsModels;
+    if (_cachedKey != apiKey) {
+      _workingTtsModel = null;
+    }
     try {
       final uri = Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models?key=$apiKey&pageSize=100',
@@ -312,101 +316,134 @@ class VoiceService {
     final models = await _resolveTtsModels(apiKey);
     if (sessionId != _sessionId) return null;
 
+    // Lock to the previously successful TTS model so voice timbre never drifts across messages.
+    final orderedModels = <String>[
+      if (_workingTtsModel != null) _workingTtsModel!,
+      ...models.where((m) => m != _workingTtsModel),
+    ];
+
     final endsClean = RegExp(r'[.!?؟،]$').hasMatch(text);
     final promptText = endsClean ? text : '$text.';
+    final bool isArabicText = RegExp(r'[\u0600-\u06FF]').hasMatch(promptText);
+    final String styledPrompt = isArabicText
+        ? 'Speak naturally, warmly, and clearly in the exact Arabic dialect of this text with a steady voice:\n$promptText'
+        : 'Speak naturally, warmly, and clearly in a steady conversational English voice:\n$promptText';
 
-    for (final modelId in models.take(3)) {
-      if (sessionId != _sessionId) return null;
-      try {
-        final uri = Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey',
-        );
+    for (final modelId in orderedModels.take(3)) {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        if (sessionId != _sessionId) return null;
+        bool shouldRetrySameModel = false;
+        try {
+          final uri = Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey',
+          );
 
-        final resp = await http
-            .post(
-              uri,
-              headers: {'Content-Type': 'application/json'},
-              body: jsonEncode({
-                'contents': [
-                  {
-                    'parts': [
-                      {'text': promptText}
-                    ]
-                  }
-                ],
-                'generationConfig': {
-                  'responseModalities': ['AUDIO'],
-                  'speechConfig': {
-                    'voiceConfig': {
-                      'prebuiltVoiceConfig': {'voiceName': voiceName}
+          final resp = await http
+              .post(
+                uri,
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'contents': [
+                    {
+                      'parts': [
+                        {'text': styledPrompt}
+                      ]
+                    }
+                  ],
+                  'generationConfig': {
+                    'temperature': 0.2,
+                    'responseModalities': ['AUDIO'],
+                    'speechConfig': {
+                      'voiceConfig': {
+                        'prebuiltVoiceConfig': {'voiceName': voiceName}
+                      }
                     }
                   }
-                }
-              }),
-            )
-            .timeout(const Duration(seconds: 12));
+                }),
+              )
+              .timeout(const Duration(seconds: 12));
 
-        if (sessionId != _sessionId) return null;
-        if (resp.statusCode != 200) continue;
+          if (sessionId != _sessionId) return null;
+          if (resp.statusCode == 429 || resp.statusCode >= 500) {
+            shouldRetrySameModel = attempt == 0;
+            if (shouldRetrySameModel) {
+              await Future.delayed(const Duration(milliseconds: 450));
+              continue;
+            }
+            break;
+          }
+          if (resp.statusCode != 200) break;
 
-        final body = jsonDecode(resp.body) as Map<String, dynamic>;
-        final candidates = body['candidates'] as List<dynamic>?;
-        if (candidates == null || candidates.isEmpty) continue;
-        final parts = candidates[0]['content']?['parts'] as List<dynamic>?;
-        if (parts == null || parts.isEmpty) continue;
+          final body = jsonDecode(resp.body) as Map<String, dynamic>;
+          final candidates = body['candidates'] as List<dynamic>?;
+          if (candidates == null || candidates.isEmpty) break;
+          final parts = candidates[0]['content']?['parts'] as List<dynamic>?;
+          if (parts == null || parts.isEmpty) break;
 
-        final inlineData = parts[0]['inlineData'] as Map<String, dynamic>?;
-        final b64 = inlineData?['data'] as String?;
-        final mime = (inlineData?['mimeType'] as String? ?? '').toLowerCase();
-        if (b64 == null || b64.isEmpty) continue;
+          final inlineData = parts[0]['inlineData'] as Map<String, dynamic>?;
+          final b64 = inlineData?['data'] as String?;
+          final mime = (inlineData?['mimeType'] as String? ?? '').toLowerCase();
+          if (b64 == null || b64.isEmpty) break;
 
-        final rawBytes = base64Decode(b64);
-        final tmpDir = await getTemporaryDirectory();
+          final rawBytes = base64Decode(b64);
+          final tmpDir = await getTemporaryDirectory();
 
-        // If Gemini returned compressed audio (MP3/OGG), write directly untouched.
-        if (mime.contains('mpeg') || mime.contains('mp3')) {
-          final p = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.mp3';
-          await File(p).writeAsBytes(rawBytes, flush: true);
-          return p;
+          // Lock this model for all subsequent messages.
+          _workingTtsModel = modelId;
+
+          // If Gemini returned compressed audio (MP3/OGG), write directly untouched.
+          if (mime.contains('mpeg') || mime.contains('mp3')) {
+            final p = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.mp3';
+            await File(p).writeAsBytes(rawBytes, flush: true);
+            return p;
+          }
+          if (mime.contains('ogg')) {
+            final p = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.ogg';
+            await File(p).writeAsBytes(rawBytes, flush: true);
+            return p;
+          }
+
+          // Check if payload is ALREADY a RIFF/WAV container!
+          // Extracting ONLY the exact `data` chunk strips trailing metadata/INFO
+          // blocks that otherwise get played as harsh walkie-talkie static!
+          final parsed = _tryParseRiffWav(rawBytes);
+          final Uint8List pcm;
+          final int sampleRate;
+          final int channels;
+          final int bitsPerSample;
+
+          if (parsed != null) {
+            pcm = parsed.pcm;
+            sampleRate = parsed.sampleRate;
+            channels = parsed.channels;
+            bitsPerSample = parsed.bitsPerSample;
+          } else {
+            final rateMatch = RegExp(r'rate=(\d+)').firstMatch(mime);
+            pcm = rawBytes;
+            sampleRate = int.tryParse(rateMatch?.group(1) ?? '') ?? 24000;
+            channels = 1;
+            bitsPerSample = 16;
+          }
+
+          final cleanWav = _cleanAndWrapPcmAsWav(
+            pcm,
+            sampleRate: sampleRate,
+            channels: channels,
+            bitsPerSample: bitsPerSample,
+          );
+          final filePath = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.wav';
+          await File(filePath).writeAsBytes(cleanWav, flush: true);
+          return filePath;
+        } on TimeoutException {
+          if (attempt == 0 && sessionId == _sessionId) {
+            await Future.delayed(const Duration(milliseconds: 450));
+            continue;
+          }
+          break;
+        } catch (_) {
+          break;
         }
-        if (mime.contains('ogg')) {
-          final p = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.ogg';
-          await File(p).writeAsBytes(rawBytes, flush: true);
-          return p;
-        }
-
-        // Check if payload is ALREADY a RIFF/WAV container!
-        // Extracting ONLY the exact `data` chunk strips trailing metadata/INFO
-        // blocks that otherwise get played as harsh walkie-talkie static!
-        final parsed = _tryParseRiffWav(rawBytes);
-        final Uint8List pcm;
-        final int sampleRate;
-        final int channels;
-        final int bitsPerSample;
-
-        if (parsed != null) {
-          pcm = parsed.pcm;
-          sampleRate = parsed.sampleRate;
-          channels = parsed.channels;
-          bitsPerSample = parsed.bitsPerSample;
-        } else {
-          final rateMatch = RegExp(r'rate=(\d+)').firstMatch(mime);
-          pcm = rawBytes;
-          sampleRate = int.tryParse(rateMatch?.group(1) ?? '') ?? 24000;
-          channels = 1;
-          bitsPerSample = 16;
-        }
-
-        final cleanWav = _cleanAndWrapPcmAsWav(
-          pcm,
-          sampleRate: sampleRate,
-          channels: channels,
-          bitsPerSample: bitsPerSample,
-        );
-        final filePath = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.wav';
-        await File(filePath).writeAsBytes(cleanWav, flush: true);
-        return filePath;
-      } catch (_) {}
+      }
     }
     return null;
   }

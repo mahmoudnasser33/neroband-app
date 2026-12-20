@@ -138,7 +138,7 @@ class AppController extends ChangeNotifier {
       onStatus: (status) {
         // Wait briefly on 'done' so trailing finalResult words arrive first.
         if (status == 'done' && _voiceState == NeroVoiceState.listening) {
-          _scheduleVoiceSubmit(delayMs: 420);
+          _scheduleVoiceSubmit(delayMs: 260);
         }
       },
       onError: (_) {
@@ -518,7 +518,7 @@ class AppController extends ChangeNotifier {
       listenOptions: SpeechListenOptions(
         localeId: _isArabic ? 'ar_EG' : 'en_US',
         listenFor: const Duration(seconds: 60),
-        pauseFor: const Duration(seconds: 4),
+        pauseFor: const Duration(milliseconds: 1900),
         partialResults: true,
         cancelOnError: false,
         listenMode: ListenMode.dictation,
@@ -533,7 +533,7 @@ class AppController extends ChangeNotifier {
           notifyListeners();
         }
         if (result.finalResult && _liveTranscript.trim().isNotEmpty) {
-          _scheduleVoiceSubmit(delayMs: 250);
+          _scheduleVoiceSubmit(delayMs: 120);
         }
       },
     );
@@ -604,11 +604,13 @@ class AppController extends ChangeNotifier {
 
     void maybeEnqueueFirstClause(String visibleText) {
       if (!_readAloud || !voiceSessionStarted || firstClipEnqueued) return;
-      if (visibleText.length < 20) return;
+      // Keep short 1-2 sentence replies as one single ultra-consistent clip;
+      // only split early on longer replies at a strong sentence boundary.
+      if (visibleText.length < 90) return;
 
-      final match = RegExp(r'[.!?؟،,\n]').firstMatch(visibleText.substring(18));
+      final match = RegExp(r'[.!?؟\n]').firstMatch(visibleText.substring(45));
       if (match == null) return;
-      final cutAt = 18 + match.end;
+      final cutAt = 45 + match.end;
       final firstClause = visibleText.substring(0, cutAt).trim();
       if (firstClause.isEmpty) return;
 
