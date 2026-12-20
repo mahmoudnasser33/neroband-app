@@ -98,7 +98,6 @@ class _NeroScreenState extends State<NeroScreen> {
     final hasMessages = ctrl.messages.isNotEmpty;
     final isListening = ctrl.voiceState == NeroVoiceState.listening;
     final hasText = _textCtrl.text.trim().isNotEmpty;
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
 
     final String statusHint;
     switch (ctrl.voiceState) {
@@ -113,18 +112,17 @@ class _NeroScreenState extends State<NeroScreen> {
     }
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, keyboardOpen ? 8 : 14, 20, keyboardOpen ? 8 : 12),
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
       child: Column(
         children: [
           // Top Logo & Connection Status
           const NeroBandLogo(),
-          SizedBox(height: keyboardOpen ? 2 : 6),
-          if (!keyboardOpen)
-            ConnectionBadge(
-              state: ctrl.connectionState,
-              strings: s,
-              onTap: () => ctrl.setTab(3),
-            ),
+          const SizedBox(height: 6),
+          ConnectionBadge(
+            state: ctrl.connectionState,
+            strings: s,
+            onTap: () => ctrl.setTab(3),
+          ),
 
           // Compact notice banner when Gemini API key is not configured yet
           if (ctrl.geminiApiKey.isEmpty) ...[
@@ -164,113 +162,84 @@ class _NeroScreenState extends State<NeroScreen> {
           ],
 
           if (!hasMessages) ...[
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  return SingleChildScrollView(
-                    keyboardDismissBehavior:
-                        ScrollViewKeyboardDismissBehavior.onDrag,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight: constraints.maxHeight,
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          SizedBox(height: keyboardOpen ? 8 : 16),
-                          Text(
-                            s.neroGreeting,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: keyboardOpen ? 22 : 30,
-                              fontWeight: FontWeight.w800,
-                              color: c.textPrimary,
-                              height: 1.2,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            s.neroSubtitle,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: keyboardOpen ? 13.5 : 16,
-                              color: c.textSecondary,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          SizedBox(height: keyboardOpen ? 8 : 24),
-                          ValueListenableBuilder<double>(
-                            valueListenable: ctrl.soundLevelNotifier,
-                            builder: (_, level, _) => NeuralOrb(
-                              state: ctrl.voiceState,
-                              size: keyboardOpen ? 92 : 196,
-                              soundLevel: level,
-                              onTap: _handleVoiceTap,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          if (isListening && ctrl.liveTranscript.isNotEmpty)
-                            Container(
-                              margin: const EdgeInsets.only(bottom: 8),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 14, vertical: 8),
-                              decoration: BoxDecoration(
-                                color: c.cardBg,
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                    color: c.cyan.withValues(alpha: 0.6)),
-                              ),
-                              child: Text(
-                                ctrl.liveTranscript,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  color: c.textPrimary,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 16, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: isListening
-                                  ? const Color(0xFF00F5D4)
-                                      .withValues(alpha: 0.14)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(20),
-                              border: isListening
-                                  ? Border.all(
-                                      color: const Color(0xFF00F5D4)
-                                          .withValues(alpha: 0.55),
-                                    )
-                                  : null,
-                            ),
-                            child: Text(
-                              isListening
-                                  ? '${s.listening} • $statusHint'
-                                  : statusHint,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: keyboardOpen ? 12.5 : 14,
-                                fontWeight: FontWeight.w700,
-                                color: ctrl.voiceState == NeroVoiceState.idle
-                                    ? c.textPrimary
-                                    : (isListening
-                                        ? const Color(0xFF00F5D4)
-                                        : c.cyan),
-                              ),
-                            ),
-                          ),
-                          SizedBox(height: keyboardOpen ? 8 : 16),
-                        ],
-                      ),
-                    ),
-                  );
-                },
+            const Spacer(flex: 2),
+            Text(
+              s.neroGreeting,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 30,
+                fontWeight: FontWeight.w800,
+                color: c.textPrimary,
+                height: 1.25,
               ),
             ),
+            const SizedBox(height: 6),
+            Text(
+              s.neroSubtitle,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 16,
+                color: c.textSecondary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            const Spacer(flex: 2),
+            ValueListenableBuilder<double>(
+              valueListenable: ctrl.soundLevelNotifier,
+              builder: (_, level, _) => NeuralOrb(
+                state: ctrl.voiceState,
+                size: 196,
+                soundLevel: level,
+                onTap: _handleVoiceTap,
+              ),
+            ),
+            const SizedBox(height: 6),
+            if (isListening && ctrl.liveTranscript.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: BoxDecoration(
+                  color: c.cardBg,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: c.cyan.withValues(alpha: 0.6)),
+                ),
+                child: Text(
+                  ctrl.liveTranscript,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: c.textPrimary,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+              decoration: BoxDecoration(
+                color: isListening
+                    ? const Color(0xFF00F5D4).withValues(alpha: 0.14)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(20),
+                border: isListening
+                    ? Border.all(
+                        color: const Color(0xFF00F5D4).withValues(alpha: 0.55),
+                      )
+                    : null,
+              ),
+              child: Text(
+                isListening ? '${s.listening} • $statusHint' : statusHint,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: ctrl.voiceState == NeroVoiceState.idle
+                      ? c.textPrimary
+                      : (isListening ? const Color(0xFF00F5D4) : c.cyan),
+                ),
+              ),
+            ),
+            const Spacer(flex: 3),
           ] else ...[
             const SizedBox(height: 10),
             // Sleek floating voice status pill + clear chat
@@ -336,8 +305,8 @@ class _NeroScreenState extends State<NeroScreen> {
             ),
           ],
 
-          // Quick Shortcut Chips: خطواتي | مواعيدي (shown when no chat yet & keyboard closed)
-          if (!hasMessages && !keyboardOpen) ...[
+          // Quick Shortcut Chips: خطواتي | مواعيدي (shown when no chat yet)
+          if (!hasMessages) ...[
             Row(
               children: [
                 Expanded(

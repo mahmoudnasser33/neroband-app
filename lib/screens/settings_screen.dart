@@ -402,7 +402,6 @@ class SettingsScreen extends StatelessWidget {
     final s = controller.s;
     final c = context.nero;
     final keyCtrl = TextEditingController(text: controller.geminiApiKey);
-    final elKeyCtrl = TextEditingController(text: controller.elevenLabsApiKey);
 
     showModalBottomSheet(
       context: context,
@@ -422,11 +421,10 @@ class SettingsScreen extends StatelessWidget {
                 20,
                 MediaQuery.of(ctx).viewInsets.bottom + 26,
               ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   Center(
                     child: Container(
                       width: 40,
@@ -466,21 +464,6 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: elKeyCtrl,
-                    obscureText: true,
-                    style: TextStyle(color: c.textPrimary, fontSize: 13.5),
-                    decoration: InputDecoration(
-                      labelText: s.elevenLabsKeyLabel,
-                      hintText: s.elevenLabsKeyHint,
-                      filled: true,
-                      fillColor: c.surfaceAlt,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                  ),
                   const SizedBox(height: 12),
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -502,86 +485,6 @@ class SettingsScreen extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: c.primary,
-                      side: BorderSide(color: c.primary.withValues(alpha: 0.65)),
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    icon: Icon(
-                      controller.isTestingVoice
-                          ? Icons.graphic_eq_rounded
-                          : Icons.volume_up_rounded,
-                      size: 18,
-                    ),
-                    label: Text(
-                      controller.isTestingVoice
-                          ? s.testingVoiceBtn
-                          : s.testVoiceBtn,
-                      style: const TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    onPressed: controller.isTestingVoice
-                        ? null
-                        : () async {
-                            await controller.setGeminiApiKey(keyCtrl.text);
-                            await controller
-                                .setElevenLabsApiKey(elKeyCtrl.text);
-                            await controller.testEgyptianVoice();
-                          },
-                  ),
-                  if (controller.lastVoiceEngine.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: (controller.lastVoiceUsedNeural
-                                ? c.success
-                                : c.danger)
-                            .withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: (controller.lastVoiceUsedNeural
-                                  ? c.success
-                                  : c.danger)
-                              .withValues(alpha: 0.45),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            controller.lastVoiceUsedNeural
-                                ? '${s.voiceStatusNeural}: ${controller.lastVoiceEngine}'
-                                : s.voiceStatusOffline,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: controller.lastVoiceUsedNeural
-                                  ? c.success
-                                  : c.danger,
-                            ),
-                          ),
-                          if (!controller.lastVoiceUsedNeural &&
-                              controller.lastVoiceDiagnostic.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 3),
-                              child: Text(
-                                controller.lastVoiceDiagnostic,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: c.textSecondary,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
                   const SizedBox(height: 8),
                   SwitchListTile.adaptive(
                     contentPadding: EdgeInsets.zero,
@@ -651,7 +554,6 @@ class SettingsScreen extends StatelessWidget {
                     ),
                     onPressed: () async {
                       await controller.setGeminiApiKey(keyCtrl.text);
-                      await controller.setElevenLabsApiKey(elKeyCtrl.text);
                       if (ctx.mounted) {
                         Navigator.pop(ctx);
                         ScaffoldMessenger.of(context).showSnackBar(
@@ -662,7 +564,6 @@ class SettingsScreen extends StatelessWidget {
                     child: Text(s.save, style: const TextStyle(fontWeight: FontWeight.w700)),
                   ),
                 ],
-                ),
               ),
             );
           },

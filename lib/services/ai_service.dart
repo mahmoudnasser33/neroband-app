@@ -244,14 +244,8 @@ class AiService {
 You are Nero, an intelligent, fast, warm, human-like AI companion inside the NeroBand app (paired with a LILYGO T-Watch).
 Today's date is ${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}.
 You can chat naturally and answer ANY topic accurately — general knowledge, current events, science, coding, studying, daily life, advice, religion, sports, jokes, or casual conversation. Use Google Search when asked about recent events, live facts, or anything requiring verification.
-Respond in the EXACT same language the user speaks to you:
-- When speaking Arabic, speak 100% pure, native Cairo Egyptian Arabic as if Egyptian Arabic is your mother tongue (لهجة مصرية قاهرية أصيلة طبيعية زي كلام الصحاب في مصر).
-- NEVER use Arabic diacritics/tashkeel (ممنوع تماماً استخدام التشكيل زي الفتحة والضمة والكسرة والشدة والتنوين ً ٌ ٍ َ ُ ِ ّ ْ) because diacritics make TTS sound robotic.
-- NEVER use formal Modern Standard Arabic words like مرحباً، أهلاً بك، كيف حالك، حسناً، بالطبع، بالتأكيد، سأقوم، يمكنك، جداً، رائع، للأسف، يُرجى. Instead use natural everyday Egyptian words like: ازيك، عامل ايه، يا هلا بيك، حاضر من عيني، تمام أوي، دلوقتي حالا، عشان، مش، ازاي، كده، ماشي، أكيد، مفيش مشكلة، عايز، بجد.
-- When speaking Arabic, NEVER mix English abbreviations like BPM, SpO2, 7h 20m, or symbols like % and / — write them in natural spoken Egyptian (مثلا: 76 نبضة في الدقيقة، 98 في المية، 7 ساعات و 20 دقيقة، الصبح، بالليل).
-- If the user speaks English, respond in natural conversational English.
-- Avoid markdown symbols, bullet formatting, and emojis so the text sounds completely human when spoken aloud.
-Keep quick and voice replies short, warm, and direct (1-2 natural sentences) for instant speech; expand only when the user asks for details or an explanation.
+Respond in ${isArabic ? 'natural, warm, clear Egyptian Arabic (عامية مصرية طبيعية وواضحة ومفهومة). Avoid heavy markdown symbols and excessive emojis so the text also sounds great when spoken aloud.' : 'natural, warm, clear conversational English. Avoid heavy markdown symbols and excessive emojis so it sounds great spoken aloud.'}
+Be concise and direct for simple questions (1-4 sentences), and thorough yet easy to read when the user asks for an explanation or details.
 
 You also have live context from the user's NeroBand watch (mention it ONLY when relevant or asked):
 - Steps: ${metrics.steps} / ${metrics.dailyGoal}
@@ -574,7 +568,7 @@ Only include ADD_REMINDER or DEVICE_ACTION when the user explicitly requests tha
       final rem = (metrics.dailyGoal - metrics.steps).clamp(0, metrics.dailyGoal);
       return AiActionResult(
         reply: isArabic
-            ? 'عملت النهاردة ${s.formatNumber(metrics.steps)} خطوة يعني $pct في المية من هدفك، وفاضلك ${s.formatNumber(rem)} خطوة بس عشان توصل للـ ${s.formatNumber(metrics.dailyGoal)}.'
+            ? 'عملت النهاردة ${s.formatNumber(metrics.steps)} خطوة ($pct% من هدفك). فاضلك ${s.formatNumber(rem)} خطوة عشان توصل للـ ${s.formatNumber(metrics.dailyGoal)}!'
             : 'You walked ${s.formatNumber(metrics.steps)} steps today ($pct% of your goal). Only ${s.formatNumber(rem)} left!',
       );
     }
@@ -588,17 +582,17 @@ Only include ADD_REMINDER or DEVICE_ACTION when the user explicitly requests tha
       if (active.isEmpty) {
         return AiActionResult(
           reply: isArabic
-              ? 'مفيش مواعيد شغالة دلوقتي، قولي فكرني بكذا الساعة كذا وأنا هضيفهولك على طول.'
+              ? 'مفيش مواعيد مفعّلة دلوقتي. قولي "فكرني بكذا الساعة كذا" وأنا أضيفهولك فوراً.'
               : 'You have no active reminders right now. Say "remind me to..." to add one.',
         );
       }
       final list = active
           .take(3)
-          .map((r) => '${r.title} الساعة ${s.formatTime(r.hour, r.minute)}')
+          .map((r) => '${r.title} (${s.formatTime(r.hour, r.minute)})')
           .join(isArabic ? '، و' : ', ');
       return AiActionResult(
         reply: isArabic
-            ? 'عندك ${active.length} مواعيد شغالة، أهمها: $list.'
+            ? 'عندك ${active.length} مواعيد مفعّلة، أهمها: $list.'
             : 'You have ${active.length} active reminders: $list.',
       );
     }
@@ -606,7 +600,7 @@ Only include ADD_REMINDER or DEVICE_ACTION when the user explicitly requests tha
     if (q.contains('نبض') || q.contains('قلب') || q.contains('heart') || q.contains('hr')) {
       return AiActionResult(
         reply: isArabic
-            ? 'نبض قلبك دلوقتي ${metrics.heartRate} نبضة في الدقيقة، والأكسجين ${metrics.spo2} في المية.'
+            ? 'نبض قلبك دلوقتي ${metrics.heartRate} نبضة/دقيقة، والأكسجين ${metrics.spo2}%.'
             : 'Your heart rate is ${metrics.heartRate} BPM and oxygen is ${metrics.spo2}%.',
       );
     }
@@ -614,27 +608,23 @@ Only include ADD_REMINDER or DEVICE_ACTION when the user explicitly requests tha
     if (q.contains('أكسجين') || q.contains('اكسجين') || q.contains('spo2') || q.contains('oxygen')) {
       return AiActionResult(
         reply: isArabic
-            ? 'نسبة الأكسجين في الدم دلوقتي ${metrics.spo2} في المية.'
+            ? 'نسبة الأكسجين في الدم ${metrics.spo2}%.'
             : 'Your blood oxygen (SpO2) is ${metrics.spo2}%.',
       );
     }
 
     if (q.contains('نوم') || q.contains('نام') || q.contains('sleep')) {
-      final hrs = metrics.sleepMinutes ~/ 60;
-      final mins = metrics.sleepMinutes % 60;
       return AiActionResult(
         reply: isArabic
-            ? 'نمت $hrs ساعات و $mins دقيقة.'
+            ? 'نمت ${metrics.sleepFormatted}.'
             : 'You slept ${metrics.sleepFormatted}.',
       );
     }
 
     if (q.contains('حالتي') || q.contains('صحتي') || q.contains('status') || q.contains('health')) {
-      final hrs = metrics.sleepMinutes ~/ 60;
-      final mins = metrics.sleepMinutes % 60;
       return AiActionResult(
         reply: isArabic
-            ? 'نبضك ${metrics.heartRate} نبضة في الدقيقة، والأكسجين ${metrics.spo2} في المية، ومشيت ${metrics.steps} خطوة، ونمت $hrs ساعات و $mins دقيقة.'
+            ? 'النبض ${metrics.heartRate}، الأكسجين ${metrics.spo2}%، خطواتك ${s.formatNumber(metrics.steps)}، ونومك ${metrics.sleepFormatted}.'
             : 'HR ${metrics.heartRate} BPM, SpO2 ${metrics.spo2}%, ${s.formatNumber(metrics.steps)} steps, and ${metrics.sleepFormatted} sleep.',
       );
     }

@@ -24,17 +24,12 @@ class HomeShell extends StatelessWidget {
       SettingsScreen(controller: controller),
     ];
 
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
-
     return Scaffold(
       backgroundColor: c.scaffoldBg,
-      resizeToAvoidBottomInset: true,
       body: SafeArea(
         child: IndexedStack(index: idx, children: screens),
       ),
-      bottomNavigationBar: keyboardOpen
-          ? null
-          : Container(
+      bottomNavigationBar: Container(
         decoration: BoxDecoration(
           color: c.navBg,
           border: Border(top: BorderSide(color: c.navBorder, width: 1)),

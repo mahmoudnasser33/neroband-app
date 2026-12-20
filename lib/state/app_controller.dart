@@ -37,7 +37,6 @@ class AppController extends ChangeNotifier {
   bool _watchVibration = true;
   bool _simulatorMode = true;
   String _geminiApiKey = '';
-  String _elevenLabsApiKey = '';
   String _voiceName = 'Puck';
   int _hrThreshold = 120;
 
@@ -78,14 +77,8 @@ class AppController extends ChangeNotifier {
   bool get watchVibration => _watchVibration;
   bool get simulatorMode => _simulatorMode;
   String get geminiApiKey => _geminiApiKey;
-  String get elevenLabsApiKey => _elevenLabsApiKey;
   bool get hasBuiltInApiKey => storage.hasBuiltInApiKey;
   String get voiceName => _voiceName;
-  String get lastVoiceEngine => voice.lastEngine;
-  bool get lastVoiceUsedNeural => voice.lastUsedNeural;
-  String get lastVoiceDiagnostic => voice.lastDiagnostic;
-  bool _isTestingVoice = false;
-  bool get isTestingVoice => _isTestingVoice;
   int get hrThreshold => _hrThreshold;
   int get currentTab => _currentTab;
   DateTime get selectedDate => _selectedDate;
@@ -110,7 +103,6 @@ class AppController extends ChangeNotifier {
     _watchVibration = storage.watchVibration;
     _simulatorMode = storage.simulatorMode;
     _geminiApiKey = storage.geminiApiKey;
-    _elevenLabsApiKey = storage.elevenLabsApiKey;
     _voiceName = storage.voiceName;
     _hrThreshold = storage.hrThreshold;
     _reminders =
@@ -146,7 +138,7 @@ class AppController extends ChangeNotifier {
       onStatus: (status) {
         // Wait briefly on 'done' so trailing finalResult words arrive first.
         if (status == 'done' && _voiceState == NeroVoiceState.listening) {
-          _scheduleVoiceSubmit(delayMs: 180);
+          _scheduleVoiceSubmit(delayMs: 420);
         }
       },
       onError: (_) {
@@ -344,45 +336,11 @@ class AppController extends ChangeNotifier {
   Future<void> setGeminiApiKey(String key) async {
     _geminiApiKey = key.trim();
     await storage.setGeminiApiKey(_geminiApiKey);
-    voice.clearCooldowns();
     if (_geminiApiKey.isNotEmpty) {
       unawaited(ai.warmUp(_geminiApiKey));
       unawaited(voice.warmUp(_geminiApiKey));
     }
     notifyListeners();
-  }
-
-  Future<void> setElevenLabsApiKey(String key) async {
-    _elevenLabsApiKey = key.trim();
-    await storage.setElevenLabsApiKey(_elevenLabsApiKey);
-    voice.clearCooldowns();
-    notifyListeners();
-  }
-
-  Future<void> testEgyptianVoice() async {
-    _isTestingVoice = true;
-    notifyListeners();
-    final sample = _isArabic
-        ? 'ازيك يا صاحبي، انا نيرو، دلوقتي بتكلم معاك بلهجة مصرية طبيعية زي ما بتحب، قولي عايز نعمل ايه النهاردة.'
-        : 'Hey there! I am Nero, speaking with a clear natural voice right now.';
-    voice.setHandlers(
-      onAudioStarted: () {
-        _isTestingVoice = false;
-        notifyListeners();
-      },
-      onComplete: () {
-        _isTestingVoice = false;
-        notifyListeners();
-      },
-      onStatusChanged: notifyListeners,
-    );
-    await voice.speak(
-      text: sample,
-      apiKey: _geminiApiKey,
-      elevenLabsApiKey: _elevenLabsApiKey,
-      isArabic: _isArabic,
-      voiceName: _voiceName,
-    );
   }
 
   Future<void> setVoiceName(String name) async {
@@ -505,7 +463,6 @@ class AppController extends ChangeNotifier {
           notifyListeners();
         }
       },
-      onStatusChanged: notifyListeners,
     );
     await voice.configureOffline(isArabic: _isArabic);
   }
@@ -561,7 +518,7 @@ class AppController extends ChangeNotifier {
       listenOptions: SpeechListenOptions(
         localeId: _isArabic ? 'ar_EG' : 'en_US',
         listenFor: const Duration(seconds: 60),
-        pauseFor: const Duration(milliseconds: 1250),
+        pauseFor: const Duration(seconds: 4),
         partialResults: true,
         cancelOnError: false,
         listenMode: ListenMode.dictation,
@@ -576,7 +533,7 @@ class AppController extends ChangeNotifier {
           notifyListeners();
         }
         if (result.finalResult && _liveTranscript.trim().isNotEmpty) {
-          _scheduleVoiceSubmit(delayMs: 80);
+          _scheduleVoiceSubmit(delayMs: 250);
         }
       },
     );
@@ -609,8 +566,13 @@ class AppController extends ChangeNotifier {
 
     final aiIndex = _messages.indexWhere((m) => m.id == aiMsgId);
 
-    // Single-clip clean synthesis: halves Gemini TTS quota usage, keeps voice
-    // 100% uniform from start to finish, and syncs text reveal with audio start.
+    // 2-clip low-latency pipelining:
+    // Clip 1 = crisp opening clause (fires as soon as 20+ chars hit punctuation!)
+    // Clip 2 = rest of reply (pre-fetched in parallel so there are no mid-reply gaps!)
+    // While Clip 1 is synthesizing, keep the typing dots visible until audio starts
+    // so text & voice arrive together seamlessly instead of text sitting silent!
+    int spokenCursor = 0;
+    bool firstClipEnqueued = false;
     bool voiceSessionStarted = false;
     bool audioHasStarted = false;
     String bufferedText = '';
@@ -627,7 +589,6 @@ class AppController extends ChangeNotifier {
             _messages[aiIndex] = _messages[aiIndex].copyWith(
               text: bufferedText,
               sources: bufferedSources,
-              isStreaming: false,
             );
           }
           notifyListeners();
@@ -638,7 +599,26 @@ class AppController extends ChangeNotifier {
             notifyListeners();
           }
         },
-        onStatusChanged: notifyListeners,
+      );
+    }
+
+    void maybeEnqueueFirstClause(String visibleText) {
+      if (!_readAloud || !voiceSessionStarted || firstClipEnqueued) return;
+      if (visibleText.length < 20) return;
+
+      final match = RegExp(r'[.!?؟،,\n]').firstMatch(visibleText.substring(18));
+      if (match == null) return;
+      final cutAt = 18 + match.end;
+      final firstClause = visibleText.substring(0, cutAt).trim();
+      if (firstClause.isEmpty) return;
+
+      firstClipEnqueued = true;
+      spokenCursor = cutAt;
+      voice.enqueueSentence(
+        sentence: firstClause,
+        apiKey: _geminiApiKey,
+        isArabic: _isArabic,
+        voiceName: _voiceName,
       );
     }
 
@@ -652,6 +632,8 @@ class AppController extends ChangeNotifier {
       onChunk: (partial, sources) {
         bufferedText = partial;
         bufferedSources = sources;
+        maybeEnqueueFirstClause(partial);
+        // If readAloud is OFF or audio already started, stream text live immediately.
         if (!_readAloud || audioHasStarted) {
           if (aiIndex >= 0 && aiIndex < _messages.length) {
             _messages[aiIndex] = _messages[aiIndex].copyWith(
@@ -680,14 +662,20 @@ class AppController extends ChangeNotifier {
     bufferedSources = result.sources;
 
     if (_readAloud && !result.isError && result.reply.isNotEmpty) {
-      voice.enqueueSentence(
-        sentence: result.reply,
-        apiKey: _geminiApiKey,
-        elevenLabsApiKey: _elevenLabsApiKey,
-        isArabic: _isArabic,
-        voiceName: _voiceName,
-      );
+      // Enqueue remaining text as one clean continuous clip (no multi-clip seams!)
+      final tail = spokenCursor < result.reply.length
+          ? result.reply.substring(spokenCursor).trim()
+          : '';
+      if (tail.isNotEmpty) {
+        voice.enqueueSentence(
+          sentence: tail,
+          apiKey: _geminiApiKey,
+          isArabic: _isArabic,
+          voiceName: _voiceName,
+        );
+      }
       voice.finishSession();
+      // Reveal text immediately if audio already started (or as safety after 1.4s)
       if (audioHasStarted) {
         if (aiIndex >= 0 && aiIndex < _messages.length) {
           _messages[aiIndex] = _messages[aiIndex].copyWith(
@@ -699,7 +687,7 @@ class AppController extends ChangeNotifier {
         }
         notifyListeners();
       } else {
-        Future.delayed(const Duration(milliseconds: 900), () {
+        Future.delayed(const Duration(milliseconds: 1400), () {
           if (aiIndex >= 0 && aiIndex < _messages.length) {
             _messages[aiIndex] = _messages[aiIndex].copyWith(
               text: result.reply,

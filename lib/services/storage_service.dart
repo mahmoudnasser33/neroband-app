@@ -10,15 +10,12 @@ class StorageService {
   static const _kWatchVibration = 'nero_watch_vibration';
   static const _kSimulatorMode = 'nero_simulator_mode';
   static const _kGeminiKey = 'nero_gemini_api_key';
-  static const _kElevenLabsKey = 'nero_elevenlabs_api_key';
   static const _kVoiceName = 'nero_voice_name';
   static const _kHrThreshold = 'nero_hr_threshold';
   static const _kReminders = 'nero_reminders_json';
 
-  /// Optional keys embedded securely at build time via `--dart-define`.
+  /// Optional key embedded securely at build time via `--dart-define=GEMINI_API_KEY=...`.
   static const _builtInApiKey = String.fromEnvironment('GEMINI_API_KEY');
-  static const _builtInElevenLabsKey =
-      String.fromEnvironment('ELEVENLABS_API_KEY');
 
   SharedPreferences? _prefs;
 
@@ -50,13 +47,6 @@ class StorageService {
   }
   bool get hasBuiltInApiKey => _builtInApiKey.isNotEmpty;
   Future<void> setGeminiApiKey(String v) async => _prefs?.setString(_kGeminiKey, v.trim());
-
-  String get elevenLabsApiKey {
-    final saved = _prefs?.getString(_kElevenLabsKey)?.trim() ?? '';
-    return saved.isNotEmpty ? saved : _builtInElevenLabsKey;
-  }
-  Future<void> setElevenLabsApiKey(String v) async =>
-      _prefs?.setString(_kElevenLabsKey, v.trim());
 
   String get voiceName => _prefs?.getString(_kVoiceName) ?? 'Puck';
   Future<void> setVoiceName(String v) async => _prefs?.setString(_kVoiceName, v);

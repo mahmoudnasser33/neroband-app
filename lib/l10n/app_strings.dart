@@ -131,16 +131,10 @@ class AppStrings {
       ? 'يتم حفظ جميع مواعيدك وإعداداتك محلياً على جهازك فقط.'
       : 'All your reminders and preferences are stored locally on your device.';
   String get geminiKeyLabel => isArabic ? 'مفتاح Gemini API (يُحفظ مرة واحدة)' : 'Gemini API Key (saved once)';
-  String get geminiKeyHint => isArabic ? 'أدخل مفتاح AIza... للذكاء الكامل والصوت المصري' : 'Paste AIza... for full AI & Egyptian voice';
-  String get elevenLabsKeyLabel => isArabic ? 'مفتاح ElevenLabs للصوت الفوري (اختياري)' : 'ElevenLabs Voice Key (optional)';
-  String get elevenLabsKeyHint => isArabic ? 'أدخل مفتاح sk_... لصوت مصري فوري بدون حد يومي' : 'Paste sk_... for ultra-fast voice (10k free chars/mo)';
+  String get geminiKeyHint => isArabic ? 'أدخل مفتاح AIza... للذكاء الكامل والصوت الطبيعي' : 'Paste AIza... for full AI & natural voice';
   String get voiceStyleLabel => isArabic ? 'نبرة صوت نيرو' : 'Nero Voice';
   String get voiceMale => isArabic ? 'شبابي (Puck)' : 'Male (Puck)';
   String get voiceFemale => isArabic ? 'ناعم (Kore)' : 'Female (Kore)';
-  String get testVoiceBtn => isArabic ? 'اختبار الصوت المصري الآن' : 'Test Natural Voice Now';
-  String get testingVoiceBtn => isArabic ? 'جاري اختبار الصوت...' : 'Testing voice...';
-  String get voiceStatusNeural => isArabic ? 'صوت طبيعي شغال' : 'Natural Neural Voice Active';
-  String get voiceStatusOffline => isArabic ? 'صوت الهاتف الاحتياطي (روبوت)' : 'Fallback Device Voice (Robotic)';
   String get simulatorModeLabel => isArabic ? 'وضع المحاكاة (Simulator Mode)' : 'Simulator Mode';
   String get simulatorModeSub => isArabic
       ? 'توليد قراءات حية للعرض بدون الساعة الفعلية'
