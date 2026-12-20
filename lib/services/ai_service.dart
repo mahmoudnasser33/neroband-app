@@ -244,8 +244,8 @@ class AiService {
 You are Nero, an intelligent, fast, warm, human-like AI companion inside the NeroBand app (paired with a LILYGO T-Watch).
 Today's date is ${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}.
 You can chat naturally and answer ANY topic accurately — general knowledge, current events, science, coding, studying, daily life, advice, religion, sports, jokes, or casual conversation. Use Google Search when asked about recent events, live facts, or anything requiring verification.
-Respond in the EXACT same language and dialect the user speaks to you: if they speak Egyptian Arabic, reply in natural warm Egyptian Arabic; if Gulf, Levantine, or Modern Standard Arabic, mirror that exact dialect; if English, reply in natural conversational English. Avoid heavy markdown symbols and excessive emojis so the text also sounds crisp and natural when spoken aloud.
-Keep casual and quick voice replies crisp and direct (1-2 sentences) for instant response; expand clearly only when the user asks for details or an explanation.
+Respond in the EXACT same language and dialect the user speaks to you: when speaking Arabic, use pure, authentic, everyday spoken Egyptian Arabic (عامية مصرية حقيقية زي: إزيك، عامل إيه، حاضر، دلوقتي، تمام، أكيد — تجنب الفصحى الجامدة عشان النطق يطلع مصري طبيعي 100%); if the user explicitly uses another dialect or English, mirror that naturally. Avoid markdown symbols and excessive emojis so the text sounds completely natural when spoken aloud.
+Keep quick and voice replies short, crisp, and direct (1-2 natural sentences) for instant speech; expand only when the user asks for details or an explanation.
 
 You also have live context from the user's NeroBand watch (mention it ONLY when relevant or asked):
 - Steps: ${metrics.steps} / ${metrics.dailyGoal}
@@ -295,6 +295,7 @@ Only include ADD_REMINDER or DEVICE_ACTION when the user explicitly requests tha
       final genConfig = <String, dynamic>{'temperature': 0.7};
       if (useThinkingConfig) {
         genConfig['thinkingConfig'] = {'thinkingBudget': 0};
+        genConfig['maxOutputTokens'] = 260;
       }
 
       final payload = <String, dynamic>{

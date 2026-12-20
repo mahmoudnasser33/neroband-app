@@ -402,6 +402,7 @@ class SettingsScreen extends StatelessWidget {
     final s = controller.s;
     final c = context.nero;
     final keyCtrl = TextEditingController(text: controller.geminiApiKey);
+    final elKeyCtrl = TextEditingController(text: controller.elevenLabsApiKey);
 
     showModalBottomSheet(
       context: context,
@@ -457,6 +458,21 @@ class SettingsScreen extends StatelessWidget {
                     decoration: InputDecoration(
                       labelText: s.geminiKeyLabel,
                       hintText: s.geminiKeyHint,
+                      filled: true,
+                      fillColor: c.surfaceAlt,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: elKeyCtrl,
+                    obscureText: true,
+                    style: TextStyle(color: c.textPrimary, fontSize: 13.5),
+                    decoration: InputDecoration(
+                      labelText: s.elevenLabsKeyLabel,
+                      hintText: s.elevenLabsKeyHint,
                       filled: true,
                       fillColor: c.surfaceAlt,
                       border: OutlineInputBorder(
@@ -554,6 +570,7 @@ class SettingsScreen extends StatelessWidget {
                     ),
                     onPressed: () async {
                       await controller.setGeminiApiKey(keyCtrl.text);
+                      await controller.setElevenLabsApiKey(elKeyCtrl.text);
                       if (ctx.mounted) {
                         Navigator.pop(ctx);
                         ScaffoldMessenger.of(context).showSnackBar(

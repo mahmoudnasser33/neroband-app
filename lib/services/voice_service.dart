@@ -54,6 +54,7 @@ class VoiceService {
   String? _cachedKey;
   List<String> _ttsModels = [];
   String? _workingTtsModel;
+  DateTime? _geminiTtsCooldownUntil;
 
   int _sessionId = 0;
   int _clipSeq = 0;
@@ -64,8 +65,21 @@ class VoiceService {
   Completer<void>? _activePlayCompleter;
 
   VoiceService() {
+    _configureAudioContext();
     _player.onPlayerComplete.listen((_) => _completeActivePlay());
     _offlineTts.setCompletionHandler(() => _completeActivePlay());
+  }
+
+  Future<void> _configureAudioContext() async {
+    try {
+      await _player.setAudioContext(
+        AudioContext(
+          iOS: AudioContextIOS(
+            category: AVAudioSessionCategory.playback,
+          ),
+        ),
+      );
+    } catch (_) {}
   }
 
   void setHandlers({
@@ -135,16 +149,21 @@ class VoiceService {
     required String apiKey,
     required bool isArabic,
     required String voiceName,
+    String elevenLabsApiKey = '',
   }) {
     final cleaned = _cleanForSpeech(sentence);
     if (cleaned.isEmpty) return;
 
     final sid = _sessionId;
     final seq = ++_clipSeq;
-    final Future<String?> wavFuture = apiKey.trim().isNotEmpty
+    final hasEleven = elevenLabsApiKey.trim().isNotEmpty;
+    final hasGemini = apiKey.trim().isNotEmpty;
+
+    final Future<String?> audioFuture = (hasEleven || hasGemini)
         ? _synthesizeToAudioFile(
             text: cleaned,
             apiKey: apiKey.trim(),
+            elevenLabsApiKey: elevenLabsApiKey.trim(),
             voiceName: voiceName,
             sessionId: sid,
             seq: seq,
@@ -154,7 +173,7 @@ class VoiceService {
     _queue.add(_QueuedClip(
       text: cleaned,
       isArabic: isArabic,
-      wavFileFuture: wavFuture,
+      wavFileFuture: audioFuture,
     ));
 
     if (!_isDraining) {
@@ -174,6 +193,7 @@ class VoiceService {
     required String apiKey,
     required bool isArabic,
     required String voiceName,
+    String elevenLabsApiKey = '',
   }) async {
     await beginSession();
     enqueueSentence(
@@ -181,6 +201,7 @@ class VoiceService {
       apiKey: apiKey,
       isArabic: isArabic,
       voiceName: voiceName,
+      elevenLabsApiKey: elevenLabsApiKey,
     );
     finishSession();
   }
@@ -306,37 +327,113 @@ class VoiceService {
     ];
   }
 
-  Future<String?> _synthesizeToAudioFile({
+  Future<String?> _synthesizeElevenLabsMp3({
     required String text,
-    required String apiKey,
+    required String elevenLabsKey,
     required String voiceName,
     required int sessionId,
     required int seq,
   }) async {
+    try {
+      // Adam (warm natural male) vs Sarah (warm natural female) on ElevenLabs Flash v2.5
+      final voiceId = voiceName == 'Kore'
+          ? 'EXAVITQu4vr4xnSDxMaL'
+          : 'pNInz6obpgDQGcFmaJgB';
+      final uri = Uri.parse(
+        'https://api.elevenlabs.io/v1/text-to-speech/$voiceId?output_format=mp3_44100_128',
+      );
+      final resp = await http
+          .post(
+            uri,
+            headers: {
+              'xi-api-key': elevenLabsKey,
+              'Content-Type': 'application/json',
+              'Accept': 'audio/mpeg',
+            },
+            body: jsonEncode({
+              'text': text,
+              'model_id': 'eleven_flash_v2_5',
+              'voice_settings': {
+                'stability': 0.55,
+                'similarity_boost': 0.78,
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 9));
+
+      if (sessionId != _sessionId) return null;
+      if (resp.statusCode != 200 || resp.bodyBytes.isEmpty) return null;
+
+      final tmpDir = await getTemporaryDirectory();
+      final p = '${tmpDir.path}/neroband_el_${sessionId}_$seq.mp3';
+      await File(p).writeAsBytes(resp.bodyBytes, flush: true);
+      return p;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _synthesizeToAudioFile({
+    required String text,
+    required String apiKey,
+    required String elevenLabsApiKey,
+    required String voiceName,
+    required int sessionId,
+    required int seq,
+  }) async {
+    final endsClean = RegExp(r'[.!?؟،]$').hasMatch(text);
+    final promptText = endsClean ? text : '$text.';
+
+    // 1. Prefer ElevenLabs Flash v2.5 if configured (ultra-fast <300ms + natural Egyptian Arabic)
+    if (elevenLabsApiKey.isNotEmpty) {
+      final elPath = await _synthesizeElevenLabsMp3(
+        text: promptText,
+        elevenLabsKey: elevenLabsApiKey,
+        voiceName: voiceName,
+        sessionId: sessionId,
+        seq: seq,
+      );
+      if (elPath != null) return elPath;
+    }
+
+    if (apiKey.isEmpty || sessionId != _sessionId) return null;
+
+    // Skip Gemini TTS immediately during active 429 cooldown (no multi-second stalls!)
+    if (_geminiTtsCooldownUntil != null &&
+        DateTime.now().isBefore(_geminiTtsCooldownUntil!)) {
+      return null;
+    }
+
     final models = await _resolveTtsModels(apiKey);
     if (sessionId != _sessionId) return null;
 
-    // Lock to the previously successful TTS model so voice timbre never drifts across messages.
+    // Lock to the previously successful TTS model so voice timbre never drifts.
     final orderedModels = <String>[
       if (_workingTtsModel != null) _workingTtsModel!,
       ...models.where((m) => m != _workingTtsModel),
     ];
 
-    final endsClean = RegExp(r'[.!?؟،]$').hasMatch(text);
-    final promptText = endsClean ? text : '$text.';
     final bool isArabicText = RegExp(r'[\u0600-\u06FF]').hasMatch(promptText);
-    final String styledPrompt = isArabicText
-        ? 'Speak naturally, warmly, and clearly in the exact Arabic dialect of this text with a steady voice:\n$promptText'
-        : 'Speak naturally, warmly, and clearly in a steady conversational English voice:\n$promptText';
+    final String langCode = isArabicText ? 'ar-EG' : 'en-US';
 
-    for (final modelId in orderedModels.take(3)) {
-      for (int attempt = 0; attempt < 2; attempt++) {
+    for (final modelId in orderedModels.take(2)) {
+      // Pass explicit languageCode ("ar-EG" for authentic Egyptian Arabic) and pure
+      // verbatim text with NO English instruction prefix. Retry once without languageCode on 400.
+      for (final includeLangCode in const [true, false]) {
         if (sessionId != _sessionId) return null;
-        bool shouldRetrySameModel = false;
         try {
           final uri = Uri.parse(
             'https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=$apiKey',
           );
+
+          final speechConfig = <String, dynamic>{
+            'voiceConfig': {
+              'prebuiltVoiceConfig': {'voiceName': voiceName}
+            },
+          };
+          if (includeLangCode) {
+            speechConfig['languageCode'] = langCode;
+          }
 
           final resp = await http
               .post(
@@ -346,31 +443,27 @@ class VoiceService {
                   'contents': [
                     {
                       'parts': [
-                        {'text': styledPrompt}
+                        {'text': promptText}
                       ]
                     }
                   ],
                   'generationConfig': {
-                    'temperature': 0.2,
                     'responseModalities': ['AUDIO'],
-                    'speechConfig': {
-                      'voiceConfig': {
-                        'prebuiltVoiceConfig': {'voiceName': voiceName}
-                      }
-                    }
+                    'speechConfig': speechConfig,
                   }
                 }),
               )
-              .timeout(const Duration(seconds: 12));
+              .timeout(const Duration(seconds: 9));
 
           if (sessionId != _sessionId) return null;
-          if (resp.statusCode == 429 || resp.statusCode >= 500) {
-            shouldRetrySameModel = attempt == 0;
-            if (shouldRetrySameModel) {
-              await Future.delayed(const Duration(milliseconds: 450));
-              continue;
-            }
-            break;
+          if (resp.statusCode == 429) {
+            // Free-tier Gemini TTS rate/daily limit hit — set brief cooldown & stop stalling!
+            _geminiTtsCooldownUntil =
+                DateTime.now().add(const Duration(seconds: 45));
+            return null;
+          }
+          if (resp.statusCode == 400 && includeLangCode) {
+            continue; // retry same model without languageCode
           }
           if (resp.statusCode != 200) break;
 
@@ -388,10 +481,8 @@ class VoiceService {
           final rawBytes = base64Decode(b64);
           final tmpDir = await getTemporaryDirectory();
 
-          // Lock this model for all subsequent messages.
           _workingTtsModel = modelId;
 
-          // If Gemini returned compressed audio (MP3/OGG), write directly untouched.
           if (mime.contains('mpeg') || mime.contains('mp3')) {
             final p = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.mp3';
             await File(p).writeAsBytes(rawBytes, flush: true);
@@ -403,9 +494,6 @@ class VoiceService {
             return p;
           }
 
-          // Check if payload is ALREADY a RIFF/WAV container!
-          // Extracting ONLY the exact `data` chunk strips trailing metadata/INFO
-          // blocks that otherwise get played as harsh walkie-talkie static!
           final parsed = _tryParseRiffWav(rawBytes);
           final Uint8List pcm;
           final int sampleRate;
@@ -434,12 +522,6 @@ class VoiceService {
           final filePath = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.wav';
           await File(filePath).writeAsBytes(cleanWav, flush: true);
           return filePath;
-        } on TimeoutException {
-          if (attempt == 0 && sessionId == _sessionId) {
-            await Future.delayed(const Duration(milliseconds: 450));
-            continue;
-          }
-          break;
         } catch (_) {
           break;
         }

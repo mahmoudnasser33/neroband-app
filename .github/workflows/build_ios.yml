@@ -37,8 +37,9 @@ jobs:
       - name: Build unsigned iOS release IPA
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
         run: |
-          flutter build ios --release --no-codesign --dart-define="GEMINI_API_KEY=${GEMINI_API_KEY}"
+          flutter build ios --release --no-codesign --dart-define="GEMINI_API_KEY=${GEMINI_API_KEY}" --dart-define="ELEVENLABS_API_KEY=${ELEVENLABS_API_KEY}"
           mkdir -p Payload
           cp -r build/ios/iphoneos/Runner.app Payload/Runner.app
           zip -r -y NeroBand-iOS.ipa Payload
