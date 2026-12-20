@@ -1,6 +1,6 @@
-# دليل مشروع التخرج — تطبيق **NeroBand**
+# دليل مشروع التخرج الشامل — تطبيق **NeroBand**
 
-> ساعة ذكية (**LILYGO T-Watch / ESP32-S3**) مدعومة بتطبيق موبايل **Flutter** ومساعد ذكاء اصطناعي تفاعلي (**نيرو** — صوت وشات) باللغتين **العربية والإنجليزية** والوضعين **الداكن والفاتح**.
+> ساعة ذكية (**LILYGO T-Watch / ESP32-S3**) مدعومة بتطبيق موبايل **Flutter** ومساعد ذكاء اصطناعي تفاعلي (**نيرو** — صوت طبيعي وشات حي) مع **تحكم كامل في الموبايل (مثل Siri)** باللغتين **العربية (`RTL`) والإنجليزية (`LTR`)** والوضعين **الداكن والفاتح**.
 
 ---
 
@@ -8,68 +8,92 @@
 
 ```mermaid
 flowchart LR
-    W["LILYGO T-Watch<br/>(ESP32-S3 Sensors)"] <-->|"Bluetooth Low Energy (BLE)<br/>JSON Telemetry & Vibration"| BLE["BleWatchService<br/>(ble_watch_service.dart)"]
-    BLE --> CTRL["AppController<br/>(Central ChangeNotifier)"]
+    W["LILYGO T-Watch<br/>(ESP32-S3 Sensors)"] <-->|"BLE Notify / Write<br/>JSON Telemetry & Vibration"| BLE["BleWatchService"]
+    BLE --> CTRL["AppController<br/>(ChangeNotifier)"]
     CTRL <--> STORE["StorageService<br/>(SharedPreferences)"]
     CTRL --> NOTIF["NotificationService<br/>(Local Alarms & Alerts)"]
-    CTRL <--> AI["AiService<br/>(Gemini 2.5 Flash REST API<br/>+ Offline Fallback)"]
-    AI <-->|"HTTPS JSON"| GEM["Google Gemini Cloud"]
-    CTRL --> UI["4 Flutter Screens<br/>(Nero / Metrics / Schedule / Settings)"]
+    CTRL <--> AI["AiService<br/>(Gemini SSE + Search<br/>+ ListModels Discovery)"]
+    AI <-->|"HTTPS SSE"| GEM["Google Gemini API"]
+    CTRL <--> VOICE["VoiceService<br/>(Gemini TTS + RIFF/WAV Parser<br/>+ RMS/ZCR DSP Trimmer)"]
+    VOICE <-->|"HTTPS Audio"| GEM
+    CTRL --> DEV["DeviceActionService<br/>(MethodChannel)"]
+    DEV --> KT["MainActivity.kt<br/>(Native Android APIs)"]
+    CTRL --> UI["Splash + 4 Flutter Screens<br/>(Nero / Metrics / Schedule / Settings)"]
 ```
 
+### مسارات البيانات الرئيسية (3 Flows)
+1. **مسار الساعة -> المؤشرات:** `LILYGO T-Watch` تبعت JSON عبر BLE (`Notify`) -> `BleWatchService._parseCustomJson()` يحولها لـ `BleTelemetry` -> `AppController` يحدث `HealthMetrics` ويطلق تنبيه + اهتزاز لو النبض تخطى `hrThreshold` -> شاشة `MetricsScreen` تعيد الرسم تلقائياً.
+2. **مسار الصوت -> التحكم في الموبايل:** `speech_to_text` يلتقط صوتك (مع `pauseFor: 4s`) -> `AiService.askStream()` يرسل السياق + آخر 16 رسالة -> Gemini يرد + يلحق `DEVICE_ACTION:{...}` -> `AppController` يمرره لـ `DeviceActionService` -> `MethodChannel` ينفّذ الدالة الأصلية في `MainActivity.kt` (فتح تطبيق، اتصال، واتساب، كشاف، كاميرا، خرائط، يوتيوب، إعدادات).
+3. **مسار الصوت -> جدولة المواعيد:** Gemini يرجّع `ADD_REMINDER:{...}` -> `AppController.addReminder()` -> حفظ دائم في `StorageService` (`SharedPreferences`) + جدولة إشعار محلي عبر `NotificationService` + نبضة اهتزاز للساعة.
+
 ---
 
-## 2. هيكل المشروع وخريطة الأكواد للمناقشة
+## 2. خريطة كل ملفات المشروع للمناقشة
 
-| المجلد / الملف | الوظيفة (إيه اللي تقوله للدكتور) |
+| المجلد / الملف | الوظيفة وأهم الكلاسات / الدوال |
 | :--- | :--- |
-| `lib/main.dart` | نقطة بداية التطبيق؛ تهيئة `AppController`، ربط الوضع الداكن/الفاتح، وضبط اتجاه الواجهة تلقائياً (`RTL` للعربي / `LTR` للإنجليزي). |
-| `lib/theme/app_theme.dart` | تعريف نظام الألوان المخصص (`NeroColors` كـ `ThemeExtension`) للوضع الداكن والفاتح. |
-| `lib/l10n/app_strings.dart` | قاموس الترجمة الكامل (العربية والإنجليزية) وتنسيق الأرقام والتواريخ وأيام الأسبوع. |
-| `lib/models/health_metrics.dart` | نموذج بيانات القراءات الحيوية (الخطوات، الهدف، نبض القلب + منحنى التاريخ، الأكسجين، النوم، البطارية). |
-| `lib/models/reminder_item.dart` | نموذج بيانات المواعيد والمنبهات مع التحويل لـ `JSON` للحفظ الدائم. |
-| `lib/models/chat_message.dart` | نموذج رسائل المحادثة مع المساعد الذكي نيرو. |
-| `lib/services/ble_watch_service.dart` | خدمة الربط عبر البلوتوث منخفض الطاقة (`flutter_blue_plus`)؛ مسح الأجهزة، الاتصال، استقبال القراءات، وإرسال أمر الاهتزاز للساعة. |
-| `lib/services/ai_service.dart` | خدمة الذكاء الاصطناعي؛ إرسال السؤال + حالة الساعة والمواعيد إلى **Gemini 2.5 Flash REST API** وتنفيذ أمر `ADD_REMINDER` تلقائياً، مع محرك ردود محلي احتياطي يعمل بدون إنترنت. |
-| `lib/services/notification_service.dart` | خدمة الإشعارات والتنبيهات المجدولة (`flutter_local_notifications`) وتنبيهات ارتفاع النبض. |
-| `lib/services/storage_service.dart` | حفظ الإعدادات والمواعيد ومفتاح الـ API محلياً على الجهاز (`shared_preferences`). |
-| `lib/state/app_controller.dart` | العقل المركزي لإدارة الحالة (`ChangeNotifier`)؛ يربط الـ 4 شاشات مع المايك (`speech_to_text`) والصوت (`flutter_tts`) والـ BLE ووضع المحاكاة (`Simulator Mode`). |
-| `lib/widgets/neural_orb.dart` | كرة الذكاء الاصطناعي المتحركة (`CustomPainter` + `AnimationController`) بألوان سماوي وأزرق وبنفسجي وموجات صوتية تتفاعل مع الصوت. |
-| `lib/widgets/steps_ring_painter.dart` | رسم الحلقة الدائرية المتدرجة لنسبة إنجاز الخطوات. |
-| `lib/widgets/wave_chart_painter.dart` | رسم المنحنيات الموجية الناعمة (`Cubic Bezier`) للنبض والأكسجين والنوم. |
-| `lib/screens/home_shell.dart` | الإطار الرئيسي وشريط التنقل السفلي (4 تابات باستخدام `IndexedStack` للحفاظ على حالة كل شاشة). |
-| `lib/screens/nero_screen.dart` | الواجهة الأولى: المساعد الذكي نيرو (صوت + شات + اختصارات `خطواتي` و`مواعيدي`). |
-| `lib/screens/metrics_screen.dart` | الواجهة الثانية: المؤشرات الحيوية وتنبيه ارتفاع النبض. |
-| `lib/screens/schedule_screen.dart` | الواجهة الثالثة: جدول المواعيد، شريط 7 أيام حقيقي، وإضافة/تعديل/حذف المنبهات. |
-| `lib/screens/settings_screen.dart` | الواجهة الرابعة: كارت ساعة `LILYGO T-Watch` المفرّغة، تبديل المظهر واللغة، إعدادات الصوت والاهتزاز، ربط الـ BLE، والخصوصية (مفتاح Gemini + وضع المحاكاة). |
-| `assets/images/neroband_watch.png` | صورة ساعة `LILYGO T-Watch` مفرّغة بخلفية شفافة. |
-| `esp32/neroband_lilygo_twatch.ino` | كود Arduino جاهز للرفع على ساعة `LILYGO T-Watch (ESP32-S3)` لبث القراءات واستقبال أمر الاهتزاز. |
+| `lib/main.dart` | نقطة الدخول؛ تهيئة `AppController` والخدمات، ضبط الوضع الداكن/الفاتح، وتحديد اتجاه الواجهة (`RTL` / `LTR`). |
+| `lib/theme/app_theme.dart` | نظام ألوان مخصص عبر `ThemeExtension` (`NeroColors.dark` و `NeroColors.light`). |
+| `lib/l10n/app_strings.dart` | قاموس الترجمة الكامل للعربي والإنجليزي وتنسيق الأرقام والتواريخ وأيام الأسبوع (`formatNumber`, `formatTime`, `formatDate`). |
+| `lib/models/health_metrics.dart` | نموذج بيانات القراءات الحيوية (الخطوات، الهدف، النبض، الأكسجين، النوم، البطارية، ومنحنيات التاريخ). |
+| `lib/models/reminder_item.dart` | نموذج بيانات المواعيد مع `toMap` / `fromMap` و `encodeList` / `decodeList` للحفظ كـ JSON. |
+| `lib/models/chat_message.dart` | نموذج الرسائل + `ChatSource` لعرض مصادر بحث جوجل + حالات `isStreaming` و `isError`. |
+| `lib/state/app_controller.dart` | العقل المركزي (`ChangeNotifier`)؛ يربط الشاشات بالـ BLE والـ AI والـ Voice والتنبيهات ووضع المحاكاة، مع `soundLevelNotifier` منفصل لـ 60fps. |
+| `lib/services/ai_service.dart` | ربط **Gemini REST SSE Streaming** + `google_search` + اكتشاف الموديلات تلقائياً (`_resolveChatModels`) + fallback للـ `429`/`404` + استخراج `ADD_REMINDER` و `DEVICE_ACTION` + وضع أوفلاين احتياطي. |
+| `lib/services/voice_service.dart` | نطق طبيعي عبر **Gemini TTS** بتشغيل بمقطعين متوازيين (pipelining) + `_tryParseRiffWav` لاستخراج الـ `data` فقط + `_cleanAndWrapPcmAsWav` بفلتر `RMS/ZCR` لإزالة تشويش الواكي توكي + `cosine fade-out` + fallback صوت أندرويد. |
+| `lib/services/device_action_service.dart` | جسر Flutter عبر `MethodChannel('com.neroband/device_actions')` لتنفيذ أوامر الهاتف وطباعة طلب الصلاحيات اللازمة. |
+| `lib/services/ble_watch_service.dart` | ربط البلوتوث (`flutter_blue_plus`)؛ البحث، الاتصال، الاشتراك في `Notify`، دعم JSON المخصص وخدمات GATT القياسية، وإرسال أوامر الاهتزاز. |
+| `lib/services/notification_service.dart` | جدولة التنبيهات المحلية (`flutter_local_notifications` + `timezone`) وإطلاق تنبيهات ارتفاع النبض. |
+| `lib/services/storage_service.dart` | حفظ الإعدادات والمواعيد ومفتاح Gemini محلياً عبر `SharedPreferences` + دعم `--dart-define=GEMINI_API_KEY=...`. |
+| `lib/screens/splash_screen.dart` | شاشة الترحيب التفاعلية (`1.45s` مع انتقال `Fade + Scale` أو تخطي باللمس). |
+| `lib/screens/home_shell.dart` | الإطار الرئيسي وشريط التنقل السفلي بـ 4 تابات باستخدام `IndexedStack`. |
+| `lib/screens/nero_screen.dart` | واجهة المساعد الذكي **نيرو** (صوت + شات Streaming + عرض المصادر + اختصارات `خطواتي`/`مواعيدي`). |
+| `lib/screens/metrics_screen.dart` | واجهة المؤشرات الحيوية (حلقة الخطوات، منحنى النبض، الأكسجين، النوم، تنبيه ارتفاع النبض، وحالة المزامنة الديناميكية). |
+| `lib/screens/schedule_screen.dart` | واجهة المواعيد (تقويم 7 أيام حقيقي، إضافة/تعديل/حذف عبر Bottom Sheet، ومفاتيح تشغيل التنبيه). |
+| `lib/screens/settings_screen.dart` | واجهة الإعدادات (كارت ساعة `LILYGO T-Watch` المفرّغة، تبديل المظهر واللغة، الصوت، الاهتزاز، ربط BLE، والخصوصية). |
+| `lib/widgets/neural_orb.dart` | كرة الصوت الزجاجية المطابقة لأيقونة التطبيق (`CustomPainter` + 3 حلقات زجاجية + 5 أعمدة صوت متفاعلة). |
+| `lib/widgets/steps_ring_painter.dart` | رسم الحلقة الدائرية المتدرجة لنسبة الخطوات. |
+| `lib/widgets/wave_chart_painter.dart` | رسم المنحنيات الموجية (`Cubic Bezier`) للنبض والأكسجين والنوم. |
+| `lib/widgets/neroband_logo.dart` | شعار `NeroBand` مع أيقونة الموجات الصوتية. |
+| `lib/widgets/connection_badge.dart` | شارة حالة اتصال الساعة (`متصل / جاري الاتصال / غير متصل`). |
+| `scripts/MainActivity.kt` | كود Android Native (`Kotlin`) لتنفيذ فتح التطبيقات، المكالمات، واتساب، الكشاف، الكاميرا، يوتيوب، جوجل، الخرائط، والإعدادات، مع `normalizeArabic()`. |
+| `scripts/configure_android.py` | سكربت أوتوماتيك لضبط `AndroidManifest.xml` و `build.gradle.kts` (`minSdk = 24`, `desugaring`) ونسخ الأيقونات و`MainActivity.kt`. |
+| `esp32/neroband_lilygo_twatch.ino` | كود Arduino جاهز لساعة `LILYGO T-Watch (ESP32-S3)` لبث القراءات واستقبال أمر الاهتزاز. |
+| `test/neroband_test.dart` | اختبارات وحدة (`Unit Tests`) لذكاء نيرو الأوفلاين، تحليل المواعيد العربية، حفظ واسترجاع JSON، والترجمة. |
+| `.github/workflows/build_apk.yml` | Pipeline تلقائي على GitHub Actions (Java 21 + Flutter + `analyze` + `test` + بناء ورفع `NeroBand.apk`). |
 
 ---
 
-## 3. بروتوكول الربط مع الساعة (BLE Protocol)
+## 3. المشاكل الهندسية اللي واجهتنا وإزاي حلّيناها
+
+1. **`HTTP 404` مع مفاتيح Gemini الجديدة:** جوجل حدّثت أسماء الموديلات -> عملنا اكتشاف ديناميكي عبر `ListModels` لترتيب واختيار أحدث موديل متاح تلقائياً.
+2. **`HTTP 429` على الباقة المجانية:** بعض الموديلات أو أداة البحث حصتها `0` -> أضفنا تجربة تلقائية متتابعة لأكتر من موديل مع إعادة المحاولة بدون `google_search` وتخزين الموديل الناجح في `_workingModel`.
+3. **قطع الصوت المبكر في `speech_to_text`:** رفعنا `listenFor` إلى `60s` و`pauseFor` إلى `4s` مع مؤقت `debounce` قبل الإرسال عشان آخر كلمة متضيعش.
+4. **تشويش الواكي توكي ("شخشخشخ") آخر صوت TTS:** اكتشفنا إن Gemini TTS بيرجع أحياناً ملف `RIFF/WAV` كامل فيه metadata بعد الصوت -> بنينا `_tryParseRiffWav` لاستخراج جزء الـ `data` فقط، ثم فلتر `RMS + ZCR` لإزالة أي هسيس أو نبضة منفصلة بعد سكتة، مع `cosine fade-out (60ms)` وتشغيل عبر `DeviceFileSource`.
+5. **تأخير النطق بعد ظهور النص:** طبّقنا **Pipelining بمقطعين** (أول جملة قصيرة تتحول لصوت فوراً وباقي الرد يتجهز متوازي) مع ربط ظهور النص بحدث `onAudioStarted` (ومؤقت أمان `1.4s`).
+6. **سلاسة 60fps أثناء حركة كرة الصوت:** فصلنا مستوى الصوت في `ValueNotifier<double> soundLevelNotifier` داخل `ValueListenableBuilder` حتى تعاد رسم الكرة فقط بدلاً من إعادة بناء الشاشة بالكامل.
+7. **تطابق الأسماء العربية في جهات الاتصال والتطبيقات:** أضفنا `normalizeArabic()` في `MainActivity.kt` لتوحيد `أ/إ/آ` -> `ا` و `ة` -> `ه` و `ى` -> `ي` وإزالة التشكيل.
+8. **صلاحيات Android 11–16 وبناء `flutter_local_notifications`:** ضبطنا `minSdk = 24`، وتفعيل `isCoreLibraryDesugaringEnabled = true` مع `desugar_jdk_libs:2.1.5`، وإضافة `<queries>` وصلاحيات `BLUETOOTH_SCAN`/`BLUETOOTH_CONNECT`/`CALL_PHONE`/`READ_CONTACTS`/`QUERY_ALL_PACKAGES`.
+
+---
+
+## 4. بروتوكول الربط مع الساعة (BLE Protocol)
 
 | العنصر | القيمة (UUID) | الاتجاه |
 | :--- | :--- | :--- |
 | **Device Name** | `NeroBand-Watch` | Broadcast |
 | **Service UUID** | `4fafc201-1fb5-459e-8fcc-c5c9c331914b` | Primary Service |
-| **Telemetry Characteristic** | `beb5483e-36e1-4688-b7f5-ea07361b26a8` | الساعة ← الموبايل (`Notify`) |
-| **Command Characteristic** | `beb5483e-36e1-4688-b7f5-ea07361b26a9` | الموبايل ← الساعة (`Write`) |
+| **Telemetry Characteristic** | `beb5483e-36e1-4688-b7f5-ea07361b26a8` | الساعة -> الموبايل (`Notify`) |
+| **Command Characteristic** | `beb5483e-36e1-4688-b7f5-ea07361b26a9` | الموبايل -> الساعة (`Write`) |
 
-**صيغة بيانات JSON المرسلة من الساعة:**
 ```json
 {"hr":76,"spo2":98,"steps":6420,"sleep":440,"bat":82}
 ```
-كما يدعم التطبيق أيضاً خدمات الـ GATT القياسية:
-- Heart Rate Service (`0x180D` / `0x2A37`)
-- Battery Service (`0x180F` / `0x2A19`)
+كما يدعم التطبيق خدمات GATT القياسية: Heart Rate (`0x180D` / `0x2A37`) و Battery (`0x180F` / `0x2A19`).
 
 ---
 
-## 4. تشغيل الذكاء السحابي (Gemini API) ووضع المحاكاة يوم المناقشة
-
-1. افتح التطبيق ← اذهب إلى **الإعدادات** ← اضغط على **الخصوصية**.
-2. لتفعيل الذكاء السحابي الكامل: احصل على مفتاح مجاني من `https://aistudio.google.com` وألصقه في خانة **مفتاح Gemini API** ثم اضغط **حفظ**. *(وحتى بدون مفتاح، يعمل المساعد بعقل محلي احتياطي ذكي).*
-3. **لعرض المشروع قدام اللجنة بدون الساعة أو لاختبار الطوارئ:**
-   - فعّل **وضع المحاكاة (Simulator Mode)** لتوليد قراءات حية.
-   - اضغط **تجربة تنبيه نبض مرتفع** لمشاهدة تحذير الخطر والإشعار الفوري في شاشة المؤشرات.
+## 5. الخطوات القادمة (Future Work)
+- ربط القراءات الفعلية من حساسات ساعة `LILYGO T-Watch S3` (`MAX30102` / `BMA423` / `AXP2101`) بدل القيم التجريبية في ملف `.ino`.
+- إضافة **Android Foreground Service** للبقاء متصلاً بالساعة وتنفيذ الأوامر من الساعة في الخلفية بدون فتح التطبيق.
+- مزامنة سحابية اختيارية (`Firebase` / `Supabase`) للاحتفاظ بالسجل الصحي على أكثر من جهاز.
