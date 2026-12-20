@@ -363,7 +363,7 @@ class AppController extends ChangeNotifier {
     _isTestingVoice = true;
     notifyListeners();
     final sample = _isArabic
-        ? 'أهلاً يا صاحبي! أنا نيرو، دلوقتي بتكلم معاك بصوت طبيعي وبلهجة مصرية مظبوطة.'
+        ? 'ازيك يا صاحبي، انا نيرو، دلوقتي بتكلم معاك بلهجة مصرية طبيعية زي ما بتحب، قولي عايز نعمل ايه النهاردة.'
         : 'Hey there! I am Nero, speaking with a clear natural voice right now.';
     voice.setHandlers(
       onAudioStarted: () {

@@ -398,9 +398,9 @@ class VoiceService {
     required int sessionId,
     required int seq,
   }) async {
-    // Adam (warm natural male) vs Sarah (warm natural female)
+    // Adam (most stable free-tier male for Arabic) vs Rachel (most stable free-tier female for Arabic)
     final voiceId = voiceName == 'Kore'
-        ? 'EXAVITQu4vr4xnSDxMaL'
+        ? '21m00Tcm4TlvDq8ikWAM'
         : 'pNInz6obpgDQGcFmaJgB';
 
     // Prefer eleven_multilingual_v2 for far more natural, authentic Arabic pronunciation;
@@ -898,9 +898,49 @@ class VoiceService {
   String _cleanForSpeech(String raw) {
     var t = raw
         .replaceAll(RegExp(r'https?://\S+'), '')
-        .replaceAll(RegExp(r'[*_`#>\[\]~]'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+        .replaceAll(RegExp(r'[*_`#>\[\]~|]'), '')
+        // Strip Arabic tashkeel/diacritics & tatweel so TTS never pronounces robotic harakat
+        .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'), '')
+        // Strip emojis & pictographs so TTS stays completely natural
+        .replaceAll(
+          RegExp(
+            r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}]',
+            unicode: true,
+          ),
+          '',
+        );
+
+    final isArabicText = RegExp(r'[\u0600-\u06FF]').hasMatch(t);
+    if (isArabicText) {
+      // Convert English tech symbols/units into natural spoken Egyptian Arabic
+      t = t.replaceAllMapped(
+        RegExp(r'(\d+)\s*h\s*(\d+)\s*m', caseSensitive: false),
+        (m) => '${m.group(1)} ساعات و ${m.group(2)} دقيقة',
+      );
+      t = t.replaceAllMapped(
+        RegExp(r'(\d+)\s*%'),
+        (m) => '${m.group(1)} في المية',
+      );
+      t = t
+          .replaceAll('نبضة/دقيقة', 'نبضة في الدقيقة')
+          .replaceAll(RegExp(r'\bBPM\b', caseSensitive: false), 'نبضة في الدقيقة')
+          .replaceAll(RegExp(r'\bSpO2\b', caseSensitive: false), 'الأكسجين')
+          .replaceAllMapped(
+            RegExp(r'(\d{1,2}:\d{2})\s*ص\b'),
+            (m) => '${m.group(1)} الصبح',
+          )
+          .replaceAllMapped(
+            RegExp(r'(\d{1,2}:\d{2})\s*م\b'),
+            (m) => '${m.group(1)} بالليل',
+          )
+          // Remove commas inside numbers (e.g. 6,420 -> 6420) so Arabic TTS reads one number
+          .replaceAllMapped(
+            RegExp(r'(\d),(\d{3})'),
+            (m) => '${m.group(1)}${m.group(2)}',
+          );
+    }
+
+    t = t.replaceAll(RegExp(r'\s+'), ' ').trim();
     if (t.length > 520) {
       t = t.substring(0, 520);
     }
