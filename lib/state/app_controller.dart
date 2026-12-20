@@ -450,12 +450,20 @@ class AppController extends ChangeNotifier {
 
   // Voice & AI Assistant
   Future<void> _configureTts() async {
-    voice.setCompletionHandler(() {
-      if (_voiceState == NeroVoiceState.speaking) {
-        _voiceState = NeroVoiceState.idle;
-        notifyListeners();
-      }
-    });
+    voice.setHandlers(
+      onAudioStarted: () {
+        if (_voiceState == NeroVoiceState.thinking) {
+          _voiceState = NeroVoiceState.speaking;
+          notifyListeners();
+        }
+      },
+      onComplete: () {
+        if (_voiceState == NeroVoiceState.speaking) {
+          _voiceState = NeroVoiceState.idle;
+          notifyListeners();
+        }
+      },
+    );
     await voice.configureOffline(isArabic: _isArabic);
   }
 
@@ -558,61 +566,60 @@ class AppController extends ChangeNotifier {
 
     final aiIndex = _messages.indexWhere((m) => m.id == aiMsgId);
 
-    // Start pipelined streaming TTS right away so sentence 1 begins synthesizing
-    // the moment it finishes streaming — no waiting for the whole reply!
+    // 2-clip low-latency pipelining:
+    // Clip 1 = crisp opening clause (fires as soon as 20+ chars hit punctuation!)
+    // Clip 2 = rest of reply (pre-fetched in parallel so there are no mid-reply gaps!)
+    // While Clip 1 is synthesizing, keep the typing dots visible until audio starts
+    // so text & voice arrive together seamlessly instead of text sitting silent!
     int spokenCursor = 0;
+    bool firstClipEnqueued = false;
     bool voiceSessionStarted = false;
+    bool audioHasStarted = false;
+    String bufferedText = '';
+    List<ChatSource> bufferedSources = const [];
+
     if (_readAloud) {
       await voice.beginSession();
       voiceSessionStarted = true;
-    }
-
-    void enqueueReadySentences(String visibleText, {bool flushAll = false}) {
-      if (!_readAloud || !voiceSessionStarted) return;
-      if (spokenCursor >= visibleText.length) return;
-
-      while (spokenCursor < visibleText.length) {
-        final remaining = visibleText.substring(spokenCursor);
-        if (flushAll) {
-          final tail = remaining.trim();
-          spokenCursor = visibleText.length;
-          if (tail.isNotEmpty) {
-            _voiceState = NeroVoiceState.speaking;
-            voice.enqueueSentence(
-              sentence: tail,
-              apiKey: _geminiApiKey,
-              isArabic: _isArabic,
-              voiceName: _voiceName,
+      voice.setHandlers(
+        onAudioStarted: () {
+          audioHasStarted = true;
+          _voiceState = NeroVoiceState.speaking;
+          if (aiIndex >= 0 && aiIndex < _messages.length && bufferedText.isNotEmpty) {
+            _messages[aiIndex] = _messages[aiIndex].copyWith(
+              text: bufferedText,
+              sources: bufferedSources,
             );
           }
-          break;
-        }
-
-        // Look for natural sentence boundary (. ! ? ؟ or newline), or comma if long
-        final strongMatch = RegExp(r'[.!?؟\n]').firstMatch(remaining);
-        int cutAt = -1;
-        if (strongMatch != null && strongMatch.end >= 12) {
-          cutAt = strongMatch.end;
-        } else if (remaining.length >= 65) {
-          final commaMatch = RegExp(r'[،,]').firstMatch(remaining.substring(35));
-          if (commaMatch != null) {
-            cutAt = 35 + commaMatch.end;
+          notifyListeners();
+        },
+        onComplete: () {
+          if (_voiceState == NeroVoiceState.speaking) {
+            _voiceState = NeroVoiceState.idle;
+            notifyListeners();
           }
-        }
-        if (cutAt == -1) break;
+        },
+      );
+    }
 
-        final chunk = remaining.substring(0, cutAt).trim();
-        spokenCursor += cutAt;
-        if (chunk.isNotEmpty) {
-          _voiceState = NeroVoiceState.speaking;
-          voice.enqueueSentence(
-            sentence: chunk,
-            apiKey: _geminiApiKey,
-            isArabic: _isArabic,
-            voiceName: _voiceName,
-          );
-        }
-      }
+    void maybeEnqueueFirstClause(String visibleText) {
+      if (!_readAloud || !voiceSessionStarted || firstClipEnqueued) return;
+      if (visibleText.length < 20) return;
+
+      final match = RegExp(r'[.!?؟،,\n]').firstMatch(visibleText.substring(18));
+      if (match == null) return;
+      final cutAt = 18 + match.end;
+      final firstClause = visibleText.substring(0, cutAt).trim();
+      if (firstClause.isEmpty) return;
+
+      firstClipEnqueued = true;
+      spokenCursor = cutAt;
+      voice.enqueueSentence(
+        sentence: firstClause,
+        apiKey: _geminiApiKey,
+        isArabic: _isArabic,
+        voiceName: _voiceName,
+      );
     }
 
     final result = await ai.askStream(
@@ -623,14 +630,19 @@ class AppController extends ChangeNotifier {
       reminders: _reminders,
       history: _messages,
       onChunk: (partial, sources) {
-        if (aiIndex >= 0 && aiIndex < _messages.length) {
-          _messages[aiIndex] = _messages[aiIndex].copyWith(
-            text: partial,
-            sources: sources,
-            isStreaming: true,
-          );
-          enqueueReadySentences(partial);
-          notifyListeners();
+        bufferedText = partial;
+        bufferedSources = sources;
+        maybeEnqueueFirstClause(partial);
+        // If readAloud is OFF or audio already started, stream text live immediately.
+        if (!_readAloud || audioHasStarted) {
+          if (aiIndex >= 0 && aiIndex < _messages.length) {
+            _messages[aiIndex] = _messages[aiIndex].copyWith(
+              text: partial,
+              sources: sources,
+              isStreaming: true,
+            );
+            notifyListeners();
+          }
         }
       },
     );
@@ -646,22 +658,58 @@ class AppController extends ChangeNotifier {
       unawaited(deviceActions.execute(result.deviceAction!));
     }
 
-    if (aiIndex >= 0 && aiIndex < _messages.length) {
-      _messages[aiIndex] = _messages[aiIndex].copyWith(
-        text: result.reply,
-        sources: result.sources,
-        isStreaming: false,
-        isError: result.isError,
-      );
-    }
+    bufferedText = result.reply;
+    bufferedSources = result.sources;
 
     if (_readAloud && !result.isError && result.reply.isNotEmpty) {
-      enqueueReadySentences(result.reply, flushAll: true);
+      // Enqueue remaining text as one clean continuous clip (no multi-clip seams!)
+      final tail = spokenCursor < result.reply.length
+          ? result.reply.substring(spokenCursor).trim()
+          : '';
+      if (tail.isNotEmpty) {
+        voice.enqueueSentence(
+          sentence: tail,
+          apiKey: _geminiApiKey,
+          isArabic: _isArabic,
+          voiceName: _voiceName,
+        );
+      }
       voice.finishSession();
-      notifyListeners();
+      // Reveal text immediately if audio already started (or as safety after 1.4s)
+      if (audioHasStarted) {
+        if (aiIndex >= 0 && aiIndex < _messages.length) {
+          _messages[aiIndex] = _messages[aiIndex].copyWith(
+            text: result.reply,
+            sources: result.sources,
+            isStreaming: false,
+            isError: false,
+          );
+        }
+        notifyListeners();
+      } else {
+        Future.delayed(const Duration(milliseconds: 1400), () {
+          if (aiIndex >= 0 && aiIndex < _messages.length) {
+            _messages[aiIndex] = _messages[aiIndex].copyWith(
+              text: result.reply,
+              sources: result.sources,
+              isStreaming: false,
+              isError: false,
+            );
+            notifyListeners();
+          }
+        });
+      }
     } else {
       if (voiceSessionStarted) {
         await voice.stop();
+      }
+      if (aiIndex >= 0 && aiIndex < _messages.length) {
+        _messages[aiIndex] = _messages[aiIndex].copyWith(
+          text: result.reply,
+          sources: result.sources,
+          isStreaming: false,
+          isError: result.isError,
+        );
       }
       _voiceState = NeroVoiceState.idle;
       notifyListeners();

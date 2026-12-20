@@ -20,21 +20,36 @@ class _QueuedClip {
   });
 }
 
+class _ParsedWav {
+  final Uint8List pcm;
+  final int sampleRate;
+  final int channels;
+  final int bitsPerSample;
+
+  const _ParsedWav({
+    required this.pcm,
+    required this.sampleRate,
+    required this.channels,
+    required this.bitsPerSample,
+  });
+}
+
 /// Low-latency pipelined natural speech synthesis using Gemini TTS.
 ///
-/// Key improvements:
-/// 1. Sentence-level pipelining: synthesizes sentence 1 while the rest of the
-///    reply is still streaming, and pre-fetches sentence N+1 while sentence N
-///    plays — slashing time-to-first-audio from several seconds to ~1s.
-/// 2. DSP trailing-static trimmer: removes walkie-talkie hiss/static tails
-///    generated after the last word by analyzing per-frame RMS energy and
-///    zero-crossing rate (ZCR), followed by a smooth cosine fade-out and
-///    clean local WAV file playback (`DeviceFileSource`).
+/// Fixes walkie-talkie static ("شخشخشخ") permanently by:
+/// 1. Properly parsing RIFF/WAV containers returned by Gemini TTS and extracting
+///    ONLY the exact `data` chunk (discarding all trailing metadata/INFO blocks
+///    that otherwise play as loud static bursts!).
+/// 2. Trimming any trailing neural-TTS hiss/breath bursts (RMS + ZCR + isolated
+///    post-pause burst removal) and applying a smooth 60ms cosine fade-out.
+/// 3. Firing `onAudioStarted` the exact millisecond playback begins so voice
+///    and UI stay tightly synchronized.
 class VoiceService {
   final AudioPlayer _player = AudioPlayer();
   final FlutterTts _offlineTts = FlutterTts();
 
   void Function()? _onComplete;
+  void Function()? _onAudioStarted;
   bool _offlineConfigured = false;
   String? _cachedKey;
   List<String> _ttsModels = [];
@@ -44,19 +59,20 @@ class VoiceService {
   final List<_QueuedClip> _queue = [];
   bool _isDraining = false;
   bool _streamEnded = true;
+  bool _notifiedStarted = false;
   Completer<void>? _activePlayCompleter;
 
   VoiceService() {
-    _player.onPlayerComplete.listen((_) {
-      _completeActivePlay();
-    });
-    _offlineTts.setCompletionHandler(() {
-      _completeActivePlay();
-    });
+    _player.onPlayerComplete.listen((_) => _completeActivePlay());
+    _offlineTts.setCompletionHandler(() => _completeActivePlay());
   }
 
-  void setCompletionHandler(void Function() handler) {
-    _onComplete = handler;
+  void setHandlers({
+    required void Function() onComplete,
+    void Function()? onAudioStarted,
+  }) {
+    _onComplete = onComplete;
+    _onAudioStarted = onAudioStarted;
   }
 
   void _completeActivePlay() {
@@ -107,14 +123,12 @@ class VoiceService {
     } catch (_) {}
   }
 
-  /// Starts a fresh pipelined speech session, cancelling any ongoing audio.
   Future<void> beginSession() async {
     await stop();
     _streamEnded = false;
+    _notifiedStarted = false;
   }
 
-  /// Immediately kicks off TTS synthesis for [sentence] in parallel and queues
-  /// it for gapless FIFO playback.
   void enqueueSentence({
     required String sentence,
     required String apiKey,
@@ -127,7 +141,7 @@ class VoiceService {
     final sid = _sessionId;
     final seq = ++_clipSeq;
     final Future<String?> wavFuture = apiKey.trim().isNotEmpty
-        ? _synthesizeToWavFile(
+        ? _synthesizeToAudioFile(
             text: cleaned,
             apiKey: apiKey.trim(),
             voiceName: voiceName,
@@ -147,7 +161,6 @@ class VoiceService {
     }
   }
 
-  /// Signals that all sentences for the current reply have been enqueued.
   void finishSession() {
     _streamEnded = true;
     if (!_isDraining && _queue.isEmpty) {
@@ -155,7 +168,6 @@ class VoiceService {
     }
   }
 
-  /// Convenience single-shot speak (for short non-streamed messages).
   Future<void> speak({
     required String text,
     required String apiKey,
@@ -178,15 +190,20 @@ class VoiceService {
       while (_queue.isNotEmpty) {
         if (sid != _sessionId) return;
         final clip = _queue.removeAt(0);
-        final wavPath = await clip.wavFileFuture;
+        final filePath = await clip.wavFileFuture;
         if (sid != _sessionId) {
-          _deleteFileQuietly(wavPath);
+          _deleteFileQuietly(filePath);
           return;
         }
 
-        if (wavPath != null) {
-          await _playWavFile(wavPath, sid);
-          _deleteFileQuietly(wavPath);
+        if (!_notifiedStarted) {
+          _notifiedStarted = true;
+          _onAudioStarted?.call();
+        }
+
+        if (filePath != null) {
+          await _playAudioFile(filePath, sid);
+          _deleteFileQuietly(filePath);
         } else {
           await _speakOffline(clip.text, clip.isArabic, sid);
         }
@@ -194,18 +211,22 @@ class VoiceService {
     } finally {
       _isDraining = false;
       if (sid == _sessionId && _streamEnded && _queue.isEmpty) {
+        if (!_notifiedStarted) {
+          _notifiedStarted = true;
+          _onAudioStarted?.call();
+        }
         _onComplete?.call();
       }
     }
   }
 
-  Future<void> _playWavFile(String path, int sid) async {
+  Future<void> _playAudioFile(String path, int sid) async {
     if (sid != _sessionId) return;
     final completer = Completer<void>();
     _activePlayCompleter = completer;
     try {
       await _player.play(DeviceFileSource(path));
-      await completer.future.timeout(const Duration(seconds: 35));
+      await completer.future.timeout(const Duration(seconds: 40));
     } catch (_) {
     } finally {
       if (_activePlayCompleter == completer) {
@@ -261,7 +282,6 @@ class VoiceService {
             found.add(id);
           }
         }
-        // Prefer low-latency lite TTS first, then newer versions
         found.sort((a, b) {
           final aLite = a.toLowerCase().contains('lite') ? 1 : 0;
           final bLite = b.toLowerCase().contains('lite') ? 1 : 0;
@@ -282,7 +302,7 @@ class VoiceService {
     ];
   }
 
-  Future<String?> _synthesizeToWavFile({
+  Future<String?> _synthesizeToAudioFile({
     required String text,
     required String apiKey,
     required String voiceName,
@@ -292,7 +312,6 @@ class VoiceService {
     final models = await _resolveTtsModels(apiKey);
     if (sessionId != _sessionId) return null;
 
-    // Ensure clean terminal punctuation so neural TTS closes prosody cleanly
     final endsClean = RegExp(r'[.!?؟،]$').hasMatch(text);
     final promptText = endsClean ? text : '$text.';
 
@@ -341,34 +360,120 @@ class VoiceService {
         final mime = (inlineData?['mimeType'] as String? ?? '').toLowerCase();
         if (b64 == null || b64.isEmpty) continue;
 
-        final pcm = base64Decode(b64);
-        final rateMatch = RegExp(r'rate=(\d+)').firstMatch(mime);
-        final sampleRate = int.tryParse(rateMatch?.group(1) ?? '') ?? 24000;
-        final wavBytes = _cleanAndWrapPcmAsWav(
+        final rawBytes = base64Decode(b64);
+        final tmpDir = await getTemporaryDirectory();
+
+        // If Gemini returned compressed audio (MP3/OGG), write directly untouched.
+        if (mime.contains('mpeg') || mime.contains('mp3')) {
+          final p = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.mp3';
+          await File(p).writeAsBytes(rawBytes, flush: true);
+          return p;
+        }
+        if (mime.contains('ogg')) {
+          final p = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.ogg';
+          await File(p).writeAsBytes(rawBytes, flush: true);
+          return p;
+        }
+
+        // Check if payload is ALREADY a RIFF/WAV container!
+        // Extracting ONLY the exact `data` chunk strips trailing metadata/INFO
+        // blocks that otherwise get played as harsh walkie-talkie static!
+        final parsed = _tryParseRiffWav(rawBytes);
+        final Uint8List pcm;
+        final int sampleRate;
+        final int channels;
+        final int bitsPerSample;
+
+        if (parsed != null) {
+          pcm = parsed.pcm;
+          sampleRate = parsed.sampleRate;
+          channels = parsed.channels;
+          bitsPerSample = parsed.bitsPerSample;
+        } else {
+          final rateMatch = RegExp(r'rate=(\d+)').firstMatch(mime);
+          pcm = rawBytes;
+          sampleRate = int.tryParse(rateMatch?.group(1) ?? '') ?? 24000;
+          channels = 1;
+          bitsPerSample = 16;
+        }
+
+        final cleanWav = _cleanAndWrapPcmAsWav(
           pcm,
           sampleRate: sampleRate,
-          channels: 1,
-          bitsPerSample: 16,
+          channels: channels,
+          bitsPerSample: bitsPerSample,
         );
-
-        final tmpDir = await getTemporaryDirectory();
         final filePath = '${tmpDir.path}/neroband_tts_${sessionId}_$seq.wav';
-        await File(filePath).writeAsBytes(wavBytes, flush: true);
+        await File(filePath).writeAsBytes(cleanWav, flush: true);
         return filePath;
       } catch (_) {}
     }
     return null;
   }
 
-  /// Trims leading/trailing walkie-talkie hiss & static tails using per-frame
-  /// RMS energy and zero-crossing rate (ZCR), applies smooth cosine fade-in &
-  /// fade-out, appends 100ms of clean digital silence, and wraps as RIFF/WAV.
+  /// Parses a standard RIFF/WAV byte buffer and extracts ONLY the pure `data`
+  /// PCM payload, discarding any RIFF header or trailing LIST/INFO metadata.
+  _ParsedWav? _tryParseRiffWav(Uint8List bytes) {
+    if (bytes.length < 44) return null;
+    if (bytes[0] != 0x52 ||
+        bytes[1] != 0x49 ||
+        bytes[2] != 0x46 ||
+        bytes[3] != 0x46 ||
+        bytes[8] != 0x57 ||
+        bytes[9] != 0x41 ||
+        bytes[10] != 0x56 ||
+        bytes[11] != 0x45) {
+      return null;
+    }
+
+    final bd = ByteData.sublistView(bytes);
+    int sampleRate = 24000;
+    int channels = 1;
+    int bitsPerSample = 16;
+    Uint8List? dataChunk;
+
+    int offset = 12;
+    while (offset + 8 <= bytes.length) {
+      final id = String.fromCharCodes(bytes.sublist(offset, offset + 4));
+      final chunkSize = bd.getUint32(offset + 4, Endian.little);
+      final chunkDataStart = offset + 8;
+      final chunkDataEnd = math.min(bytes.length, chunkDataStart + chunkSize);
+
+      if (id == 'fmt ' && chunkSize >= 16 && chunkDataEnd <= bytes.length) {
+        channels = bd.getUint16(chunkDataStart + 2, Endian.little);
+        sampleRate = bd.getUint32(chunkDataStart + 4, Endian.little);
+        bitsPerSample = bd.getUint16(chunkDataStart + 14, Endian.little);
+      } else if (id == 'data') {
+        dataChunk = bytes.sublist(chunkDataStart, chunkDataEnd);
+        break;
+      }
+
+      // RIFF chunks are word-aligned (padded to even byte count)
+      offset = chunkDataStart + chunkSize + (chunkSize.isOdd ? 1 : 0);
+    }
+
+    if (dataChunk == null || dataChunk.isEmpty) return null;
+    return _ParsedWav(
+      pcm: dataChunk,
+      sampleRate: sampleRate,
+      channels: channels,
+      bitsPerSample: bitsPerSample,
+    );
+  }
+
+  /// Strips trailing walkie-talkie static/hiss tails (including isolated static
+  /// bursts after a brief pause) using per-frame RMS + ZCR analysis, then
+  /// applies a smooth 60ms cosine fade-out + 100ms digital silence.
   Uint8List _cleanAndWrapPcmAsWav(
     Uint8List rawPcm, {
     required int sampleRate,
     required int channels,
     required int bitsPerSample,
   }) {
+    if (bitsPerSample != 16 || channels != 1) {
+      return _buildWavBuffer(rawPcm, sampleRate, channels, bitsPerSample);
+    }
+
     final pcmLen = rawPcm.length - (rawPcm.length % 2);
     final totalSamples = pcmLen ~/ 2;
     if (totalSamples < 64) {
@@ -376,7 +481,7 @@ class VoiceService {
     }
 
     final srcView = ByteData.sublistView(rawPcm, 0, pcmLen);
-    final frameSamples = (sampleRate * 0.020).round(); // 20ms analysis frames
+    final frameSamples = (sampleRate * 0.020).round(); // 20ms windows
     final frameCount = totalSamples ~/ frameSamples;
 
     final frameRms = List<double>.filled(frameCount, 0.0);
@@ -402,63 +507,75 @@ class VoiceService {
       if (rms > peakRms) peakRms = rms;
     }
 
-    final quietFloor = math.max(700.0, peakRms * 0.075);
-    final hissEnergyCap = peakRms * 0.28;
+    final quietFloor = math.max(850.0, peakRms * 0.09);
+    final hissCap = peakRms * 0.45;
 
-    bool isNoiseOrStatic(int f) {
+    bool isStaticOrSilence(int f) {
       final rms = frameRms[f];
       final zcr = frameZcr[f];
-      // 1. Low-energy room noise / breath / faint hiss
       if (rms < quietFloor) return true;
-      // 2. High-frequency walkie-talkie white-noise hiss (high ZCR + moderate/low RMS)
-      if (zcr > 0.29 && rms < hissEnergyCap) return true;
+      // High-frequency walkie-talkie hiss/static has high zero-crossing rate
+      if (zcr > 0.24 && rms < hissCap) return true;
       return false;
     }
 
-    // Find first real speech frame
     int startFrame = 0;
-    while (startFrame < frameCount - 1 && isNoiseOrStatic(startFrame)) {
+    while (startFrame < frameCount - 1 && isStaticOrSilence(startFrame)) {
       startFrame++;
     }
-    startFrame = math.max(0, startFrame - 1); // keep 20ms natural attack
+    startFrame = math.max(0, startFrame - 1);
 
-    // Find last real speech frame (strips trailing walkie-talkie static tail!)
+    // Trim trailing static/silence frames
     int endFrame = frameCount - 1;
-    while (endFrame > startFrame && isNoiseOrStatic(endFrame)) {
+    while (endFrame > startFrame && isStaticOrSilence(endFrame)) {
       endFrame--;
     }
-    // Keep 40ms natural release after the final spoken syllable
-    final endSample =
-        math.min(totalSamples, (endFrame + 2) * frameSamples);
-    final startSample = startFrame * frameSamples;
 
-    final keptSamples =
-        (endSample - startSample).clamp(0, totalSamples);
+    // Also detect & strip a disconnected short static burst at the very end
+    // (e.g., [real speech] -> [>=80ms quiet gap] -> [<480ms static burst])
+    if (endFrame - startFrame > 25) {
+      final scanBackLimit = math.max(startFrame + 10, endFrame - 24);
+      int quietRun = 0;
+      for (int f = endFrame; f >= scanBackLimit; f--) {
+        if (frameRms[f] < quietFloor * 1.15) {
+          quietRun++;
+          if (quietRun >= 4) {
+            int realEnd = f;
+            while (realEnd > startFrame && isStaticOrSilence(realEnd)) {
+              realEnd--;
+            }
+            if (realEnd > startFrame + 5) {
+              endFrame = realEnd;
+            }
+            break;
+          }
+        } else {
+          quietRun = 0;
+        }
+      }
+    }
+
+    final endSample = math.min(totalSamples, (endFrame + 2) * frameSamples);
+    final startSample = startFrame * frameSamples;
+    final keptSamples = (endSample - startSample).clamp(0, totalSamples);
     if (keptSamples < 64) {
       return _buildWavBuffer(Uint8List(0), sampleRate, channels, bitsPerSample);
     }
 
     final cleanBytes = Uint8List(keptSamples * 2);
-    cleanBytes.setRange(
-      0,
-      keptSamples * 2,
-      rawPcm,
-      startSample * 2,
-    );
+    cleanBytes.setRange(0, keptSamples * 2, rawPcm, startSample * 2);
     final view = ByteData.view(cleanBytes.buffer);
 
     // Smooth 15ms cosine fade-in
-    final fadeIn =
-        math.min((sampleRate * 0.015).round(), keptSamples ~/ 4);
+    final fadeIn = math.min((sampleRate * 0.015).round(), keptSamples ~/ 4);
     for (int i = 0; i < fadeIn; i++) {
       final gain = 0.5 * (1.0 - math.cos(math.pi * i / fadeIn));
       final s = (view.getInt16(i * 2, Endian.little) * gain).round();
       view.setInt16(i * 2, s.clamp(-32768, 32767), Endian.little);
     }
 
-    // Smooth 50ms cosine fade-out to exact zero
-    final fadeOut =
-        math.min((sampleRate * 0.050).round(), keptSamples ~/ 2);
+    // Smooth 60ms cosine fade-out to exact zero
+    final fadeOut = math.min((sampleRate * 0.060).round(), keptSamples ~/ 2);
     for (int i = 0; i < fadeOut; i++) {
       final idx = keptSamples - 1 - i;
       final gain = 0.5 * (1.0 - math.cos(math.pi * i / fadeOut));
@@ -475,7 +592,6 @@ class VoiceService {
     int channels,
     int bitsPerSample,
   ) {
-    // Append 100ms of pure digital silence (0x0000) for clean MediaPlayer EOF
     final silenceBytes = (sampleRate * 0.100).round() * 2;
     final dataSize = cleanPcm.length + silenceBytes;
     final byteRate = sampleRate * channels * (bitsPerSample ~/ 8);
@@ -514,8 +630,8 @@ class VoiceService {
         .replaceAll(RegExp(r'[*_`#>\[\]~]'), '')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
-    if (t.length > 360) {
-      t = t.substring(0, 360);
+    if (t.length > 520) {
+      t = t.substring(0, 520);
     }
     return t;
   }
